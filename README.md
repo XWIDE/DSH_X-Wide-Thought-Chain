@@ -1,6 +1,6 @@
 ![X-WIDE · I BELIEVE](./assets/xwide.png)
 
-# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.35
+# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.37
 
 > 把一条排障/交付的**思考链**装进 DeepSeek Harness，外加一个**零依赖开机自检**：DSH 升级、安装目录改名、插件丢失时，不再靠人肉从头摸形状。
 
@@ -11,7 +11,7 @@
 
 ---
 
-## 本版本更新了什么（v0.1.32 → v0.1.35）
+## 本版本更新了什么（v0.1.32 → v0.1.37）
 
 逐版明细见 [CHANGELOG.md](./CHANGELOG.md)，这一段是首页速览：
 
@@ -28,9 +28,9 @@
 
 ![任务面板](./assets/screenshot-tasks-panel.png)
 
-作者名片（v0.1.35）：
+作者名片（v0.1.37）：
 
-![X-Wide 思考链 v0.1.35 名片](./assets/idcard-v0.1.35.png)
+![X-Wide 思考链 v0.1.37 名片](./assets/idcard-v0.1.37.png)
 
 <details>
 <summary>上一批（v0.1.31 → v0.1.32）</summary>
