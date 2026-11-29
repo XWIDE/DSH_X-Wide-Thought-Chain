@@ -1,6 +1,6 @@
 ![X-WIDE · I BELIEVE](./assets/xwide.png)
 
-# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.32
+# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.35
 
 > 把一条排障/交付的**思考链**装进 DeepSeek Harness，外加一个**零依赖开机自检**：DSH 升级、安装目录改名、插件丢失时，不再靠人肉从头摸形状。
 
@@ -11,14 +11,35 @@
 
 ---
 
-## 本版本更新了什么（v0.1.31 → v0.1.32）
+## 本版本更新了什么（v0.1.32 → v0.1.35）
 
 逐版明细见 [CHANGELOG.md](./CHANGELOG.md)，这一段是首页速览：
+
+- **⑩ 引擎配置守卫（`lib/configguard.mjs`，v0.1.33）**：治「手滑把引擎配置写成 3 字节、聊天后端掉线 40 分钟」。一条 `-replace` 抛错、变量成 `$null`、下一条写文件语句照跑——提示词劝不住，做成机制：体检→备份读回校验→内存改对象（内核里没有字符串替换这条入口）→断言 args 条数＋目标值→无 BOM 落盘→复读，不过当场用备份还原。工具 `dsh_xwide_thought_chain_configguard`：get/validate/patrol/restore/dryRun 全套。
+- **⑪ 照做闸（`lib/gateobey.mjs`，v0.1.34）**：治「用户指一处、AI 改另一处还报改好了」。不看你说什么，只比对改后的盘上文件：C1 用户要的值真在盘上／C2 落在用户指的锚点作用域里（选择器 / `fn:函数名` / `L行号`）／C3 用户方案里的字面量也落了（换方案＝红）／C4 运行产物版本戳对得上。没过＝本次交付不成立，禁止说「完成」。
+- **⑪-C5 屏判（v0.1.35）**：显示类交付（改字色/位置/控件）判据在用户屏幕上，不在日志里——`shotFile` 必填：没图＝NEED_EVIDENCE；图比改动旧＝判红（拿旧图当验收）。
+- **经验库接线（刀5/6，v0.1.35）**：`dsh_xwide_thought_chain_lesson` 被纠正当场记一条「做错→做对」（五字段缺就打回），同一件事再犯第二次自动合并升硬线，下一轮注入段带出。此前该模块是孤儿（从没进主流程）。
+
+界面实拍——设置页按功能分组，本批新增的「⑩ 引擎配置守卫」「⑪ 照做闸」在列表底部：
+
+![设置页分组（⑩ 引擎配置守卫／⑪ 照做闸）](./assets/screenshot-settings-groups.png)
+
+任务面板（todo 全景＋按步数推断进度，多步活禁只看得见下一步）：
+
+![任务面板](./assets/screenshot-tasks-panel.png)
+
+作者名片（v0.1.35）：
+
+![X-Wide 思考链 v0.1.35 名片](./assets/idcard-v0.1.35.png)
+
+<details>
+<summary>上一批（v0.1.31 → v0.1.32）</summary>
 
 - **⑦ diff+语法检查（`lib/diffcheck.mjs`）**：治「说改了、实际没执行＝白烧算力」。每说完一轮「我改了 X」，claims 声称项逐个查 git 改动清单（**盘上没有＝当场 GATE FAIL**），改动的 `js/cjs/mjs/json/py` 逐个过语法闸（`node --check` / `JSON.parse` / `py_compile`），全绿才 GATE PASS。只读不改任何文件。判据：模型说「改完了」不算数，diff＋语法绿了才算。
 - **⑧ 图像通道预热（`lib/visionwarm.mjs`，治「发两次才回答」）**：病根不在模型——引擎冷启动后第一条带图消息要先拉图像编码器上 GPU，显存不够时 GPU 起不来，引擎**静默等满 `STRATA_VISION_READY_S`（老配置 300 秒）**才转 CPU，期间占住唯一槽位。本项在引擎端口「断→通」那一刻先发一张 32×32 测试图（内嵌 192 字节 PNG，零依赖）把编码器热起来，等待挪到后台；同一轮引擎启动只热一次，失败只记日志不抛错。设置项 `visionwarm.enabled`（默认开）／`.port`／`.timeoutS`（200 秒）／`.intervalSec`（30 秒）。配套引擎侧（属用户配置，不在包内）：env 加 `"STRATA_VISION_READY_S": "20"`。**同机 A/B 实测**：预热开 → 首张带图请求 849 ms；预热关 → 10,158 ms，净差 ≈9.3 秒（GPU 常驻路径；先前从日志时间差推的「省 ≈100 秒」属 CPU 回退场景，A/B 已推翻）。
 - **LLM 流水 + 反代（`lib/llmflow.mjs` / `lib/llmproxy.mjs`）**：本机反向代理 + 逐请求记账（正文字符数／思考字符数／`finish_reason`／工具调用／耗时）落 `data/llm_flow.jsonl`，专抓「显示已完成、回复框空白」这类空回合——Qwen3 类模型 EOS 落在思考段里＝正文 0 字节，界面就是空白。
 - **脱敏**：作者名片里的邮箱已从公开物移除，只留 GitHub ／ B 站链接。
+</details>
 
 <details>
 <summary>上一批（v0.1.29 → v0.1.31）</summary>

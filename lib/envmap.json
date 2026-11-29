@@ -1,0 +1,57 @@
+{
+  "_note": "环境事实表 · 界面细节修改开局查这张表，别重新摸。每条都带 verified=实测日期；行号会漂，改前先 grep 该行的 key 文本确认仍在。",
+  "verified": "2026-11-29",
+  "panels": {
+    "dsh-xwide-annotation": {
+      "served_file": "C:/Users/Administrator/.dsh/profiles/desktop/node_modules/dsh-xwide-annotation/client.js",
+      "served_size_bytes": 431354,
+      "traps": [
+        {
+          "path": "C:/Users/Administrator/.dsh/profiles/desktop/node_modules/.ignored/dsh-xwide-annotation.bak-20261018-121448-before-153-sync/client.js",
+          "size_bytes": 268731,
+          "why": "在 .ignored\\ 里、名字像插件目录，改它界面永远不动。今天误判「加载了旧副本」的头号来源。"
+        }
+      ],
+      "reload": "必须完全退出 DSH 再打开；Ctrl+R 不重载客户端 bundle。验收前先比对用户截图时间戳 vs 文件 mtime，早于改动＝非证据。",
+      "override_hazards": [
+        {
+          "what": "通配白字覆盖规则",
+          "at": "L1349",
+          "key_text": "{ color: #fff !important; }",
+          "effect": "选择器 #dshap-panel/#dshap-list/#dshap-mention/.dsh-ann-tip/.dsh-ann-bar 及其全部后代（L1347-L1348）被强制白字。往这些容器里写内联 color 必须自带 !important，否则静默失效——今天「标号还是白的」真因就在这。"
+        }
+      ],
+      "render_points": [
+        { "what": "页脚版本戳（真被渲染读取）", "at": "L3499", "key_text": "lf.innerHTML = 'dsh-xwide-annotation <b>" },
+        { "what": "死标记 ANN_FOOT_TEXT（改了界面不动，别再拿它当探针）", "at": "L7172", "key_text": "var ANN_FOOT_TEXT =" },
+        { "what": "自动对比度函数（改字色一律调它，禁写死颜色）", "at": "L1420", "key_text": "function inkSafe(bg)" },
+        { "what": "对比度配套 rgbOf", "at": "L1387", "key_text": "function rgbOf(c) {" },
+        { "what": "对比度配套 relLum", "at": "L1399", "key_text": "function relLum(rgb) {" },
+        { "what": "对比度配套 inkOn", "at": "L1407", "key_text": "function inkOn(bg) {" },
+        { "what": "聊天输入框锚点（外置控件挂这里）", "at": "L3747", "key_text": "[data-composer-card] [data-composer-input]" }
+      ]
+    },
+    "dsh-xwide-thought-chain": {
+      "served_file": "C:/Users/Administrator/.dsh/profiles/desktop/local-plugins/dsh-xwide-thought-chain/lib/client.js",
+      "served_size_bytes": 74104,
+      "traps": [],
+      "reload": "同上：完全退出重启。客户端只有一份，不存在第二份副本。",
+      "inject_points": [
+        { "what": "六步链一句话提醒", "at": "index.js L390", "switch": "prompt.enabled" },
+        { "what": "打法卡（这一版学到的规则）", "at": "index.js L401", "switch": "prompt.lessons / prompt.lessonsCount(默认6)" },
+        { "what": "照做闸红警告", "at": "index.js L413", "switch": "obey.inject" }
+      ],
+      "lessons_file": {
+        "path": "lib/lessons.json",
+        "scope": "全局单份，跨所有会话生效（不是只本场）",
+        "shape": "{ id, when, wrong, right, evidence }",
+        "endpoint": "POST /api/selflearn/settings  body {\"action\":\"summary\"}"
+      }
+    }
+  },
+  "global_rules": [
+    "无头验不了渲染：GUI URL 每轮变且 / 返 401。显示类判据只能靠用户截图或 DOM 读数，拿不到就直说没验到。",
+    "React 容器里插 DOM 会被清掉：插入必须轮询补挂 + data-* 去重标记，插一次不算数。",
+    "改前 grep key_text 确认行号未漂；改后 node --check 只证明语法，不证明渲染。"
+  ]
+}

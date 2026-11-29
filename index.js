@@ -21,13 +21,16 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { rulesStatus, rulesSnapshot, rulesMarkGood, rulesPublishPublic, rulesRestore, goodList, DEFAULT_FILES, DEFAULT_DIRS, DEFAULT_PUBLIC_FILES, DEFAULT_PUBLIC_DIRS } from "./lib/rules-git.mjs";
 import { createWatchdog, readActiveModel } from "./lib/watchdog.mjs";
+import { safeWrite, validateConfig, patrol, inspect } from "./lib/configguard.mjs";
 import { createVisionWarmer } from "./lib/visionwarm.mjs";
 import { startLlmProxy } from "./lib/llmproxy.mjs";
 import { diffCheck } from "./lib/diffcheck.mjs";
+import { gateObey, readObeyState, obeyPromptLine } from "./lib/gateobey.mjs";
+import { loadUser, userLessonLines, readPending, addUser, pruneUser } from "./lib/lessons-user.mjs"; // 刀5：此前是孤儿模块（全插件没人 import），用户经验库＋复盘待办从没进主流程；刀6 补记入口
 import { bootCheck } from "./lib/bootcheck.mjs";
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.32";
+export const version = "0.1.34";
 
 // 包根派生自自身位置（零盘符字面量纪律）。修既有 ReferenceError：watchdog 启动路径读 cordis.patch.yml 用到 PKG，此前从未定义 → 看门狗自 11-16 起每次装载即静默崩。
 const PKG = path.dirname(fileURLToPath(import.meta.url));
@@ -44,6 +47,23 @@ function readLessons() {
     const j = JSON.parse(fs.readFileSync(LESSONS_FILE, "utf8"));
     return Array.isArray(j) ? j.filter(x => x && x.rule) : [];
   } catch { return []; }
+}
+// 环境事实表（2026-11-30）：界面小改开局查这张表——真身路径/陷阱副本/通配覆盖点/死标记/重启要求
+const ENVMAP_FILE = path.join(HERE, "lib", "envmap.json");
+function screenJudgeLines() {
+  const out = ["🖥 细节活·屏幕判据（改字色/位置/加控件/挪位置这类，判定标准在用户屏幕上，不在日志里）："];
+  out.push("① 动手前先交前言：从用户截图读出「现在是什么样」+ 写下「我要改成什么样」，改完拿这两句对照下一张图。");
+  out.push("② 没有渲染证据（截图/DOM 读数）只许说「代码改了，等你看」，禁说「好了／已完成」。");
+  out.push("③ 用户已给过的截图＝数据不是抱怨：先列读数（时间戳、指了哪个元素、变了什么没变），禁再让他确认第二次。");
+  let m; try { m = JSON.parse(fs.readFileSync(ENVMAP_FILE, "utf8")); } catch { return out; }
+  for (const [k, p] of Object.entries((m && m.panels) || {})) {
+    out.push("· " + k + " 真身=" + p.served_file + (p.reload ? "；生效=" + p.reload : ""));
+    for (const t of p.traps || []) out.push("   ⚠ 陷阱：" + t.path + " —— " + t.why);
+    for (const h of p.override_hazards || []) out.push("   ⚠ 覆盖：" + h.at + " `" + h.key_text + "` —— " + h.effect);
+    for (const r of p.render_points || []) if (/死标记|版本戳|inkSafe|自动对比度/.test(r.what)) out.push("   · " + r.what + " @" + r.at);
+  }
+  for (const g of (m && m.global_rules) || []) out.push("· " + g);
+  return out;
 }
 function lessonLines(n) {
   const all = readLessons();
@@ -68,6 +88,8 @@ export const SETTINGS_GROUPS = [
   { id: "watchdog", zh: "⑥ 8080 看门狗", desc: "搬自 _strata_watchdog.ps1 的核心逻辑：TCP 真连接探活，连续确认 DOWN 后跑启动器拉起引擎，带冷却+小时上限防重启风暴，重启后复验端口。默认关——开启＝授权插件在引擎崩了时自动重启 8080（会杀当前聊天后端）。" },
   { id: "diffcheck", zh: "⑦ diff+语法检查，减少细细节修改的错误循环", desc: "治「说改了、实际没执行＝白烧算力」：AI 报改完后调本工具——claims 声称项逐个查 git 改动清单（说改了 X、盘上没有＝当场 FAIL），改动的 js/cjs/mjs/json/py 逐个过语法闸，全绿才 GATE PASS。模型说「改完了」不算数，diff+语法绿了才算。只读不改任何文件。" },
   { id: "visionwarm", zh: "⑧ 图像通道预热（治「发两次才回答」）", desc: "引擎冷启动后第一条带图消息要先拉图像编码器上 GPU；显存不够时 GPU 起不来，引擎会静默等满 STRATA_VISION_READY_S（老配置 300 秒）才转 CPU，期间占住唯一槽位 → 界面上就是「发两次才回答」。本项在引擎端口刚恢复、还没人聊天时，先发一张 32×32 测试图把编码器热起来，冷启动的等待发生在后台。同一轮引擎启动只热一次。" },
+  { id: "configguard", zh: "⑩ 引擎配置守卫（唯一合法写口＋巡检自愈）", desc: "病例：2026-11-25 一条 -replace 抛错后变量是 $null，下一条语句照跑，把 F:\\Strata-*\\*.json 写成 3 字节，8080（这条聊天的后端）掉线约 40 分钟。本项把「备份→断言→无 BOM 落盘→复读」做成只有一个入口的工具，并定时体检：配置被写坏就自动从最近一份能通过体检的 .bak-* 复原。" },
+  { id: "obey", zh: "⑪ 照做闸（治「用户指一处、AI 改另一处」）", desc: "病例 2026-11-29：用户说「按 P0 改，色块数字墨色深」「你改的这点字看不清，要不改成黑色底板」，AI 去改 inkSafe() 整个判定函数（自己的方案），然后报「改好了」，用户看到的还是白的。本项把「用户要的值有没有落到用户指的那一处」做成可机检的判据：C1 值真在盘上／C2 落在锚点作用域里／C3 用户方案里的字面量也落了／C4 运行产物版本戳对得上。全过才 PASS，没过＝本次交付不成立。只读文件，不改任何东西。" },
 ];
 export const SETTINGS_SCHEMA = [
   { key: "chain.steps", type: "string", group: "chain", def: "1,2,3,4,5,6", desc: "六步链启用哪几步（逗号分隔）。例：只跑取证段填 \"1,2\"；跳过复现填 \"1,2,4,5,6\"。" },
@@ -115,6 +137,9 @@ export const SETTINGS_SCHEMA = [
    { key: "watchdog.launcher", type: "string", group: "watchdog", def: "", desc: "手动锁定要拉起的启动器绝对路径（勾「手动锁定」后，在下面勾选清单点谁就是谁，自动写这里；也可手敲绝对路径）。0.1.24 前这键没进 schema，导致勾选写了被后端拒、界面选不上——现补上。" },
    { key: "bootcheck.enabled", type: "boolean", group: "watchdog", def: true, desc: "重启前体检闸总开关。勾上（默认）＝界面显示「跑体检」按钮，点一下扫 local-plugins 全部插件语法＋harness.log 崩溃签名，绿了才提示可重启 DSH。不勾＝隐藏该功能（不想用就关掉，零开销，平时不扫不跑）。" },
     { key: "diffcheck.enabled", type: "boolean", group: "diffcheck", def: true, desc: "总开关：勾上（默认）＝工具可用；不勾＝AI 调它时直接返回「已关闭」。旁边「跑自检」按钮＝当场验一次管道通不通（拿插件自己的规则库仓库跑一次真验收）。" },
+  { key: "obey.enabled", type: "boolean", group: "obey", def: true, desc: "照做闸总开关：勾上（默认）＝工具可用，且 systemPrompt 常驻一句「说完成之前必须过闸」；不勾＝完全关掉（工具返回已关闭，注入也不写）。" },
+  { key: "obey.window", type: "number", group: "obey", min: 3, max: 400, def: 25, desc: "锚点是「选择器/字面量」时，作用域按该处上下各 N 行算（3–400，默认 25）。往小调＝判得严（跨语句写进共享函数会被判「落点错位」，正是要抓的那种）；往大调＝松，容易把旁边的改动也算成「落在锚点里」。锚点写成 fn:函数名 或 L123 时这条不生效。" },
+  { key: "obey.inject", type: "boolean", group: "obey", def: true, desc: "是否把「照做闸红着」写进 systemPrompt。红的时候多花约 120 字（≈120 token），绿了不占；关掉＝只有工具输出里看得到状态。" },
   { key: "visionwarm.enabled", type: "boolean", group: "visionwarm", def: true, desc: "总开关。勾上（默认）＝引擎端口掉线后重新恢复的那一刻，插件自动发一张 32×32 测试图把图像编码器热起来；关掉＝完全不发请求（引擎恢复原样，冷启动第一张图还是老行为）。" },
   { key: "visionwarm.port", type: "number", group: "visionwarm", min: 1, max: 65535, def: 8080, advanced: true, desc: "引擎端口（本机聊天后端＝8080，一般别动）。预热请求发到 http://127.0.0.1:该端口/v1/chat/completions。" },
   { key: "visionwarm.timeoutS", type: "number", group: "visionwarm", min: 10, max: 600, def: 200, advanced: true, desc: "预热请求最多等多少秒。CPU 回退热身实测要 119 秒，所以默认 200 秒给足；调到 30 秒以下基本只够测「编码器是不是热的」，不够等 CPU 热身完。" },
@@ -122,6 +147,12 @@ export const SETTINGS_SCHEMA = [
   { key: "llmflow.enabled", type: "boolean", group: "llmflow", def: true, desc: "⑨ LLM 反代流水总开关（判据随需求改，第 1 次：原「同进程截 fetch」实测零命中，改成反代）。勾上（默认）＝插件在本机开一个转发口，把每条聊天请求（模型、max_tokens、几张图）和收回来的结果（用时、finish_reason、completion tokens、正文字符数）逐条写进 data\\llm_flow.jsonl，**专抓「跑完一轮但正文为空」**；关掉＝不开口。前提＝cordis.patch.yml 的 baseURL 指向 proxyPort 那个口。" },
   { key: "llmflow.proxyPort", type: "number", group: "llmflow", min: 1024, max: 65535, def: 8097, advanced: true, desc: "反代监听的端口（默认 8097）。cordis.patch.yml 里两处 baseURL 要写成 http://localhost:这个口/v1，宿主流量才会经过这里；改这个值记得同步改配置，否则聊天直接连不上。" },
   { key: "llmflow.port", type: "number", group: "llmflow", min: 1, max: 65535, def: 8080, advanced: true, desc: "真引擎端口（本机聊天后端＝8080，别动）。反代把请求原样转发到这个口。" },
+  { key: "configguard.enabled", type: "boolean", group: "configguard", def: true, desc: "⑩ 巡检总开关：定时体检配置里列出的引擎配置文件（存在/≥200B/无 BOM/能解析/args 条数够/--kv 合法）。关掉＝只剩手动工具，盘上没人管。" },
+  { key: "configguard.paths", type: "string", group: "configguard", def: "", desc: "要守的引擎配置文件，分号分隔（例：F:\\Strata-0.2.21\\strata-ud-q4_k_xl.json;F:\\Strata-0.2.21\\strata-swift.json）。留空＝巡检不跑任何东西（不会瞎猜路径）。" },
+  { key: "configguard.intervalSec", type: "number", group: "configguard", min: 30, max: 3600, def: 120, desc: "巡检间隔秒。太短没意义（引擎只在重启时读配置），太长＝写坏后要等很久才自愈。默认 120 秒。" },
+  { key: "configguard.autoRestore", type: "boolean", group: "configguard", def: true, desc: "体检不过时是否自动用最近一份**能通过体检的** .bak-* 复原。关掉＝只报不动（想自己看一眼再决定）。" },
+  { key: "configguard.minArgs", type: "number", group: "configguard", min: 1, max: 200, def: 40, desc: "完整配置的 args 条数下限（低于它就判定「这不是完整配置，是被写坏了」）。本机 UD 配置实测 45 条；改小会漏判、改大会误判新配置。" },
+  { key: "configguard.kvLegal", type: "string", group: "configguard", def: "fp16,int8,q4_0,k8v4", desc: "--kv 合法值表（逗号分隔）。引擎只认这四个；写成别的（如 k16v1）引擎直接拒启，这条判据就是治这个。" },
 ];
 
 // ── 预设档位：一次点一下，把上面四类一次配好。数值来自本机实测（尺子台账：decode 80.2 tok/s、
@@ -394,6 +425,46 @@ export function apply(ctx, config = {}) {
       }
     }
 
+    // 刀5：用户侧经验库＋复盘默认动作（不再等斜杠命令才复盘；pending-review 有单优先清）
+    if (S["prompt.enabled"]) {
+      const uls = userLessonLines(loadUser(DATA), 3);
+      const pend = readPending(DATA);
+      const parts = [];
+      if (uls.length) parts.push("【你自己攒的经验】\n" + uls.join("\n"));
+      let review = "【复盘＝默认动作】开工先用一句话复盘上轮：信号（上轮被否的原话）→ 我当时的推理 → 错在哪步 → 这次怎么换路。";
+      if (pend) review += " 有复盘待办「" + (pend.note || "复盘") + "」（" + String(pend.askedAt || "").slice(0, 10) + " 登记）＝先清它再干活。";
+      else review += " 要立待办就喊「复盘：<事项>」。";
+      parts.push(review);
+      ctx.systemPrompt.section({
+        name: "tool:xwide-thought-chain-review",
+        order: (Number(S["prompt.order"]) || 138) + 3,
+        text: parts.join("\n"),
+      });
+    }
+
+    // 照做闸常驻一句：治「用户指一处、AI 改另一处」（2026-11-29 病例：他要黑色底板，我改了 inkSafe 全局函数）
+    if (S["prompt.enabled"] && S["obey.enabled"]) {
+      const obeyRule = "照做闸：用户给了具体方案就照做，禁自作主张换方案（他说「改成黑色底板」就改那块底板，别换成「对比度自适应」）。说「完成／改好了」之前必须调 dsh_xwide_thought_chain_obey(verbatim=用户原话, files=改过的文件, expect=要落的值, anchor=用户指的那一处)——它没 PASS ＝ 这次交付不成立。";
+      const red = S["obey.inject"] ? obeyPromptLine(path.join(DATA, "gate-obey")) : "";
+      ctx.systemPrompt.section({
+        name: "tool:xwide-thought-chain-obey",
+        order: (Number(S["prompt.order"]) || 138) + 2,
+        text: (red ? red + "\n" : "") + obeyRule,
+      });
+      logBoot("host: 照做闸注入 " + (red ? "RED" : "规则") + "（obey.enabled=" + !!S["obey.enabled"] + "）");
+    }
+
+    // 细节活·屏幕判据段（2026-11-30）：治「界面小改反复返工」——把屏幕当判据 + 开局带上环境事实表
+    if (S["prompt.enabled"]) {
+      const sj = screenJudgeLines();
+      ctx.systemPrompt.section({
+        name: "tool:xwide-thought-chain-screenjudge",
+        order: (Number(S["prompt.order"]) || 138) + 3,
+        text: sj.join("\n"),
+      });
+      logBoot("host: 屏幕判据注入 " + sj.length + " 行");
+    }
+
     const render = (_a, v) => [{ type: "text", text: String((v && v.text) || "") }];
     const out = { schema: { type: "object", additionalProperties: true }, render };
 
@@ -498,6 +569,44 @@ export function apply(ctx, config = {}) {
         presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_diffcheck", content: String((r && r.text) || "").slice(0, 3000) }),
       },
       {
+        name: "dsh_xwide_thought_chain_obey",
+        description: "照做闸（gate obey）：治「用户指着一处、AI 改了另一处」。它不看你说什么，只比对改后的盘上文件——C1 用户要的值真在盘上；C2 它落在用户指的锚点作用域里（不是旁边的共享函数）；C3 用户明说的方案里的字面量也落了（换方案＝红）；C4 运行产物里的版本戳对得上（防跑旧版）。全部通过才 GATE PASS；没过就是本次交付不成立，禁止说「完成／已改好」。说「改好了」之前必须调一次。给不了锚点或值＝NEED_EVIDENCE，不算过。",
+        parameters: {
+          type: "object", additionalProperties: false,
+          properties: {
+            verbatim: { type: "string", description: "用户原话（逐字复制他说的那句，别改写）。用于抽「他要什么值」和留痕。" },
+            files: { type: "array", items: { type: "string" }, description: "你这一轮改过的文件（绝对路径或相对 repo）。闸只读这些文件。" },
+            expect: { type: "string", description: "用户要落的具体值，逗号分隔（如 \"#17181A\" 或 \"max-height:55vh\"）。不填＝从 verbatim 里自动抽颜色/尺寸/引号值，抽不到就判 NEED_EVIDENCE。" },
+            anchor: { type: "string", description: "用户指的那一处：CSS 选择器（.dsh-ann-num）、函数（fn:inkSafe）、行号（L1336 或 1330-1345）。必填，闸不猜。" },
+            plan: { type: "string", description: "用户明说的实现方案（可选，如「把底色改成 #17181A」）。给了就查方案里的字面量有没有也落在锚点内——换方案会被判红。" },
+            window: { type: "number", description: "锚点是选择器时上下各算几行（默认取设置 obey.window）。" },
+            repo: { type: "string", description: "相对路径的基准目录（默认当前工作目录）。" },
+            stamp: { type: "string", description: "（可选）版本戳，如 \"v1.7.5 · 2026-11-29\"。配 liveFile 用。" },
+            liveFile: { type: "string", description: "（可选）运行产物/被加载的那份文件。stamp 不在里面＝界面跑的是旧版。" },
+            shotFile: { type: "string", description: "（显示类必填）用户截图的绝对路径。改字色/位置/控件/对齐这类判据在屏幕上的活，C5 要核：没图＝NEED_EVIDENCE；图的时间早于改动落盘＝判红（拿旧图当验收）。" },
+            display: { type: "boolean", description: "（可选）显式声明是否显示类交付；不填＝从 verbatim 自动判（含「看不清/颜色/位置/按钮/对齐」等词算显示类）。false＝不生成 C5 判据。" },
+            op: { type: "string", description: "check（默认）｜status 只看上次状态｜reset 清空状态" },
+          },
+          required: [],
+        },
+        output: out, timeoutMs: 30000, isConcurrencySafe: () => true,
+        async execute(args) {
+          const a = args || {};
+          if (!S["obey.enabled"] && String(a.op || "check") !== "status") return { ok: false, text: "照做闸已关闭（设置 obey.enabled=false）。" };
+          const r = gateObey({
+            verbatim: a.verbatim, files: a.files, expect: a.expect, anchor: a.anchor, plan: a.plan,
+            window: a.window === undefined ? S["obey.window"] : a.window,
+            repo: a.repo, stamp: a.stamp, liveFile: a.liveFile, op: a.op,
+            shotFile: a.shotFile, display: a.display,
+            stateDir: path.join(DATA, "gate-obey"),
+          });
+          logBoot("obey: " + (r.verdict || "?") + (a.anchor ? " anchor=" + String(a.anchor).slice(0, 40) : ""));
+          return { ok: r.ok, text: r.text, verdict: r.verdict };
+        },
+        presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_obey", content: String((a && a.anchor) || "照做闸") }),
+        presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_obey", content: String((r && r.text) || "").slice(0, 3000) }),
+      },
+      {
         name: "dsh_xwide_thought_chain_rollback",
         description: "退回机制：restore=true 把设置退到上一份备份；list=true 看账本（每次改动的 from/to 与备份路径）。本插件只写自己的 data\\ 目录，profile 配置一律只读。",
         parameters: { type: "object", additionalProperties: false, properties: { restore: { type: "boolean", description: "true=退回上一份设置备份" }, list: { type: "boolean", description: "true=打印改动账本" } }, required: [] },
@@ -513,6 +622,78 @@ export function apply(ctx, config = {}) {
         },
         presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_rollback", content: (a && a.restore) ? "退回上一份" : "看账本" }),
         presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_rollback", content: String((r && r.text) || "").slice(0, 3000) }),
+      },
+      {
+        name: "dsh_xwide_thought_chain_configguard",
+        description: "引擎配置（F:\\Strata-*\\*.json）的唯一合法写口 + 体检 + 回滚。治「一条 -replace 抛错、变量是 $null、下一条语句照跑，把 3500 字节配置写成 3 字节、8080 掉线 40 分钟」。改任何引擎参数都走这里：先备份并读回校验 → 内存里改对象（禁字符串替换）→ 断言 args 条数不变＋目标值正确 → 无 BOM 落盘 → 复读，不过就自动还原。传 path=配置文件；get=true 只读看当前值；validate=true 体检；patrol=true 巡检设置 configguard.paths 列的全部配置（坏的就近复原）；restore=某个 .bak-* 的完整路径做手工回滚；否则用 flag+value 改一个键（flag 填 \"--kv\" 这类开关或 \"engine_silence_s\" 这类顶层键）。dryRun=true 只算不写。",
+        parameters: { type: "object", additionalProperties: false, properties: {
+          path: { type: "string", description: "引擎配置 JSON 的绝对路径" },
+          get: { type: "boolean", description: "true=只读：念出当前关键值与可回滚备份清单" },
+          validate: { type: "boolean", description: "true=只做体检（存在/≥200B/无BOM/能解析/args够/--kv合法）" },
+          patrol: { type: "boolean", description: "true=巡检设置 configguard.paths 里全部文件，坏的就近复原" },
+          flag: { type: "string", description: "要改的键：\"--kv\" 这类 args 开关，或 \"engine_silence_s\" 这类顶层键" },
+          value: { type: "string", description: "新值（数字也填字符串，内部按数值判）" },
+          legalValues: { type: "string", description: "--kv 合法值表，逗号分隔；留空用设置里的表" },
+          restore: { type: "string", description: "手工回滚：传某个 .bak-* 备份的完整路径" },
+          dryRun: { type: "boolean", description: "true=走完全部断言但不落盘" }
+        }, required: [] },
+        output: out, timeoutMs: 30000, isConcurrencySafe: () => false,
+        async execute(args) {
+          const a = args || {};
+          const opts = {
+            minArgs: Number(S["configguard.minArgs"]) || 40,
+            legalValues: String(a.legalValues || "").trim() || String(S["configguard.kvLegal"] || "fp16,int8,q4_0,k8v4"),
+            logPath: path.join(DATA, "configguard.log"),
+            injectLog: logBoot,
+            autoRestore: S["configguard.autoRestore"] !== false,
+          };
+          if (a.patrol) {
+            const list = String(S["configguard.paths"] || "").split(/[;\n]/).map((s) => s.trim()).filter(Boolean);
+            if (!list.length) return { ok: false, text: "设置 configguard.paths 是空的——巡检不知道守谁（故意不瞎猜路径）。" };
+            const r = patrol(list, opts);
+            return { ok: r.ok, text: "巡检 " + list.length + " 个文件：\n" + r.text };
+          }
+          const file = String(a.path || "").trim();
+          if (!file) return { ok: false, text: "缺 path=引擎配置 JSON 的绝对路径。" };
+          if (a.restore) {
+            const bak = String(a.restore).trim();
+            const bv = validateConfig(bak, opts);
+            if (!bv.ok) return { ok: false, text: "拒绝回滚：那份备份自己体检就没过（" + bv.reason + "）。" };
+            try {
+              fs.writeFileSync(file, fs.readFileSync(bak, "utf8"), "utf8");
+              const pv = validateConfig(file, opts);
+              return pv.ok
+                ? { ok: true, text: "已回滚 " + file + " <- " + bak + "（复读体检 PASS，bytes=" + pv.bytes + " args=" + pv.argsCount + "）" }
+                : { ok: false, text: "回滚后复读体检不过：" + pv.reason };
+            } catch (e) { return { ok: false, text: "回滚失败：" + (e && e.message) }; }
+          }
+          if (a.validate) {
+            const v = validateConfig(file, opts);
+            return { ok: v.ok, text: (v.ok ? "PASS " : "FAIL reason=" + v.reason + " ") + file + " bytes=" + (v.bytes || "?") + " args=" + (v.argsCount || "?") + " kv=" + (v.kv || "-") + " 首3字节=" + (v.first3 || "-") };
+          }
+          if (a.get || !a.flag) return inspect(file, []);
+          if (!a.value && a.value !== 0) return { ok: false, text: "改了 flag 就得给 value。想只读就传 get=true。" };
+          const r = safeWrite(file, a.flag, a.value, { ...opts, dryRun: !!a.dryRun });
+          return { ok: r.ok, text: r.text };
+        },
+        presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_configguard", content: String((a && (a.flag ? a.flag + "=" + a.value : a.path)) || "引擎配置守卫") }),
+        presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_configguard", content: String((r && r.text) || "").slice(0, 3000) }),
+      },
+      {
+        // 刀6：用户侧经验库的记入口。被纠正当场记一条（触发/做错/做对/读数/规则），第二次重犯自动升硬线，下一轮注入段就带出来
+        name: "dsh_xwide_thought_chain_lesson",
+        description: "记一条「做错→做对」经验进用户经验库（data\\lessons-user.json）。被用户纠正、或复盘找到可复用的教训时当场调用；五字段要齐，缺了会打回。同一件事再犯第二次自动合并计数并升为硬线条目（下一轮注入带上）。传 prune=条数 则裁到最近 N 条。",
+        parameters: { type: "object", additionalProperties: false, properties: { when: { type: "string", description: "触发场景（什么时候会撞上这件事）" }, wrong: { type: "string", description: "做错了什么（当时的实际行为）" }, right: { type: "string", description: "做对的做法" }, evidence: { type: "string", description: "读数证据（截图/DOM/日志/字节数，别写印象）" }, rule: { type: "string", description: "蒸出来的规则（一句可执行的话，下次照做）" }, prune: { type: "number", description: "传数字＝不新增，裁到最近 N 条（旧的删掉）" } }, required: [] },
+        output: out, timeoutMs: 10000, isConcurrencySafe: () => false,
+        async execute(args) {
+          const a = args || {};
+          if (a.prune) return pruneUser(DATA, a.prune);
+          const r = addUser(DATA, a);
+          if (r.ok) note("lesson.add", { rule: String(a.rule || "").slice(0, 80) });
+          return r;
+        },
+        presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_lesson", content: String((a && a.rule) || (a && a.prune ? "裁剪到 " + a.prune + " 条" : "记经验")) }),
+        presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_lesson", content: String((r && r.text) || "").slice(0, 1000) }),
       },
     ];
 
@@ -564,6 +745,36 @@ export function apply(ctx, config = {}) {
       }
     } else {
       logBoot("host: 看门狗未启用（watchdog.enabled=false）");
+    }
+
+    // ⑩ 引擎配置巡检：治「配置被写坏 → 引擎起不来 → 聊天掉线」。
+    // 判据搬自 _config_guard\config-guard.ps1，自愈搬自 guard-loop.ps1，区别是它随宿主活著，
+    // 不用另开一个 powershell 常驻进程（那个一重启就死、也没人拉它）。
+    if (S["configguard.enabled"]) {
+      try {
+        const cgList = String(S["configguard.paths"] || "").split(/[;\n]/).map((s) => s.trim()).filter(Boolean);
+        const cgOpts = {
+          minArgs: Number(S["configguard.minArgs"]) || 40,
+          legalValues: String(S["configguard.kvLegal"] || "fp16,int8,q4_0,k8v4"),
+          logPath: path.join(DATA, "configguard.log"),
+          injectLog: logBoot,
+          autoRestore: S["configguard.autoRestore"] !== false,
+        };
+        if (!cgList.length) {
+          logBoot("host: 引擎配置巡检没跑——configguard.paths 是空的（填 F:\\Strata-*\\*.json 才生效）");
+        } else {
+          const first = patrol(cgList, cgOpts);
+          const cgIv = Math.max(30, Number(S["configguard.intervalSec"]) || 120) * 1000;
+          const ctimer = setInterval(() => { try { patrol(cgList, cgOpts); } catch {} }, cgIv);
+          if (typeof ctimer.unref === "function") ctimer.unref();
+          logBoot("host: 引擎配置巡检已启动 files=" + cgList.length + " interval=" + cgIv / 1000 + "s autoRestore=" + cgOpts.autoRestore + " 首轮=" + (first.ok ? "全 PASS" : "有异常（见 configguard.log）"));
+          console.log("[" + name + "] 引擎配置巡检已启动，守 " + cgList.length + " 个配置文件");
+        }
+      } catch (e) {
+        logBoot("host: 引擎配置巡检启动失败：" + (e && e.message));
+      }
+    } else {
+      logBoot("host: 引擎配置巡检未启用（configguard.enabled=false）");
     }
 
     // ⑧ 图像通道预热：引擎端口「断→通」时先热 vision，治冷启动第一张图卡 300 秒（默认开）。
