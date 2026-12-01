@@ -2,6 +2,16 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.42] - 2026-12-01
+
+### 修复
+- **「自动重启」勾上也永远不触发（0.1.41 的功能级 bug）**：钩子取会话 id 用的是 `agent.session.id`，这版宿主上**没有这个字段** —— 真字段是 **`agent.session.header.id`**（证据：`node_modules\@vectorize-io\hindsight-coding-agents\dist\dsh.js:19214 / 19222 / 19243 / 19248` 四处都用它）。sid 恒为空串 → 在第一个 `return` 就断，而且因为「取不到就 return」连日志都不打，坏了整天不可见。现在按 `header.id → header.sessionId → session.id → agent.id` 逐级兜底，并把静默分支改成**无条件诊断日志**。
+  - 判定器读数（改前 / 改后）：改前 `boot.log` 全量 grep `autoRestart` ＝ **0 行**；改后立刻落 `2026-12-01T10:57:09.028Z | autoRestart 检查 sid=session-28f54b40-… 勾=false 需重启=false` —— sid 拿到了，链路通；这次没触发是「本对话未勾选 + 无待生效改动」＝设计如此。
+
+### 仍未验到
+- **悬浮说明的渲染证据仍缺**：照做闸停在 `NEED_EVIDENCE`（C0/C1/C2 绿，C5 缺用户截图）。本机无头验不了渲染（GUI 端口每轮换、`/` 返 401），这条只能等界面截图补上。
+- CIM 投递仍未收进 `lib\restart.mjs` 内核（走的还是 Node `detached`），与 0.1.41 同。
+
 ## [0.1.41] - 2026-12-01
 
 ### 新增
