@@ -16,6 +16,8 @@
 逐版明细见 [CHANGELOG.md](./CHANGELOG.md)，这一段是首页速览：
 
 - **「自动重启」勾选（v0.1.41）**：聊天输入条上、「立即总结」左边多一个勾选框。改了插件 host 侧代码（`index.js` / `lib\*.mjs`）必须整进程重启才生效（`Ctrl+R` 不算）。**勾上**＝本轮结束时若发现改动比本进程启动时刻还新，就自己关本体再拉起（对话里先注入一句提醒）；**不勾（默认）**＝插件一个字都不做，人自己手动重启。**状态按会话记**：这条对话勾过就还是勾着（落盘 `data\restart\auto-restart.json`，键＝会话 id），新开对话默认不勾。内核 `lib\restart.mjs` 随插件分发——宿主 exe 现场认（可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀别的 Electron 应用）、PowerShell 部分当场生成到插件自己的 `data\restart\`、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。
+
+![自动重启勾选（聊天输入条上，「立即总结」左边；勾上后文案变「自动重启 开」）](./assets/screenshot-autorestart-checkbox.png)
 - **硬闸 `lib/hardgate.mjs`（v0.1.38）**：照做闸从「提示词里劝」升级成宿主层拦截——`tools/pre-execute` 记账、`agent/turn-stopping` 压住本轮并注入一条「还没结」的通知；只有 `obey` 拿到 GATE PASS 或达到注入上限（默认 2 次）才放行。全程 fail-open：本模块坏掉只退回软提示，绝不把会话卡死。记账按会话分文件（`armed-<会话ID>.json`），两个会话同时干活互不顶掉。
 - **纯查看的一轮不再被拦（v0.1.40）**：旧判据按「这句话里有动作词」记账，于是只核对不动文件的一轮也被当成交付、轮末被硬闸拦下。现在只认 `write/edit/patch/apply_patch/multiedit` 真跑过才记账。
 - **认错「用户原话」（v0.1.39）**：宿主会把注入块以 `role:"user"` 塞进会话，硬闸曾把它当成用户原话，导致那笔交付永远配不上 PASS。现在跳过带 `source.form` 的注入消息与已知注入标记。
