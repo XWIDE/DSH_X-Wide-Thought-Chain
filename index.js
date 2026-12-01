@@ -504,7 +504,15 @@ export function apply(ctx, config = {}) {
     // 由用户自己手动重启（用户 2026-12-01 原话：「勾上就是只要遇到需要重启的，它就自动重启，不勾上……就得你自己手动重启」）。
     let LAST_SID = "";
     const firedSids = new Set(); // 一条对话一次进程内只排一次，防重启风暴
-    const sidFromAgent = (agent) => { try { const s = agent && agent.session; return String((s && (s.id || s.sessionId || (s.identity && s.identity.id))) || ""); } catch { return ""; } };
+    // 实测宿主字段名是 session.header.id（见 @vectorize-io/hindsight-coding-agents/dist/dsh.js:19214 liveAgents.set(agent.session.header.id, …)）。
+    // 之前读的 session.id 在这版宿主上不存在 → sid 恒为空串 → 整条自动重启链在第一个 return 就断了（2026-12-01 实测 bug）。
+    const sidFromAgent = (agent) => {
+      try {
+        const s = agent && agent.session;
+        const h = s && s.header;
+        return String((h && (h.id || h.sessionId)) || (s && (s.id || s.sessionId)) || (agent && agent.id) || "");
+      } catch { return ""; }
+    };
     const lastSid = () => LAST_SID;
     if (typeof ctx.on === "function") {
       ctx.on("tools/pre-execute", (exec, next) => { const s = sidFromAgent(exec && exec.agent); if (s) LAST_SID = s; return next(); });
@@ -512,9 +520,11 @@ export function apply(ctx, config = {}) {
         try {
           const agent = payload && payload.agent;
           const sid = sidFromAgent(agent);
-          if (sid) LAST_SID = sid; else return;
-          if (!autoGet({ dataDir: DATA, sid }).on) return;
+          if (sid) LAST_SID = sid; else { logBoot("autoRestart 跳过：宿主没给 sid（payload 键=" + Object.keys(payload || {}).join(",") + "）"); return; }
+          const onNow = autoGet({ dataDir: DATA, sid }).on;
           const nr = needsRestart({ pluginRoot: HERE });
+          logBoot("autoRestart 检查 sid=" + sid + " 勾=" + onNow + " 需重启=" + nr.needed + (nr.file ? " 改动=" + path.basename(nr.file) : ""));
+          if (!onNow) return;
           if (!nr.needed) return;
           if (firedSids.has(sid)) return;
           firedSids.add(sid);
