@@ -1,52 +1,30 @@
 ![X-WIDE · I BELIEVE](./assets/xwide.png)
 
-# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.37
+# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.41
 
 > 把一条排障/交付的**思考链**装进 DeepSeek Harness，外加一个**零依赖开机自检**：DSH 升级、安装目录改名、插件丢失时，不再靠人肉从头摸形状。
 
 - 原创设计 & 维护：**XWIDE** — <https://github.com/XWIDE/DSH_X-Wide-Thought-Chain>
 - 许可：**MIT**（见 [LICENSE](./LICENSE)，含署名说明）· 变更历史见 [CHANGELOG.md](./CHANGELOG.md)
 - **运行时零依赖**：`package.json` 无任何 `dependencies`——宿主侧只用 node 内置模块（`node:fs` / `node:path` / `node:url`），设置页只用浏览器 `fetch` ＋宿主提供的 React（`require("react")`）。**不需要装本仓库以外的任何插件，也不依赖本机那些守卫/记忆插件**；本地模型与云模型同用。
-- **依赖边界（发布时说明清楚）**：本插件只读写**自己目录内**的文件（`data\settings.json`、`data\backups\`、`data\journal.jsonl`、`data\presets.json`、`data\boot.log`）。设置页里的「速度体检」「说明书」是**只读**面板：会读 profile 的 `cordis.patch.yml` 与工作区规则文件的**存在性与行内容**来报路径，绝不写它们；跨插件（守卫、记忆按需注入、hindsight、weknora）本版**不读写、不联动**。设置页要重启 DSH 才装载（web 侧在启动时组包）。
+- **依赖边界（发布时说明清楚）**：本插件只读写**自己目录内**的文件（`data\settings.json`、`data\backups\`、`data\journal.jsonl`、`data\presets.json`、`data\boot.log`、`data\restart\`（自动重启的生成脚本与判定日志）。设置页里的「速度体检」「说明书」是**只读**面板：会读 profile 的 `cordis.patch.yml` 与工作区规则文件的**存在性与行内容**来报路径，绝不写它们；跨插件（守卫、记忆按需注入、hindsight、weknora）本版**不读写、不联动**。设置页要重启 DSH 才装载（web 侧在启动时组包）。
 
 ---
 
-## 本版本更新了什么（v0.1.32 → v0.1.37）
+## 本版本更新了什么（v0.1.38 → v0.1.41）
 
 逐版明细见 [CHANGELOG.md](./CHANGELOG.md)，这一段是首页速览：
 
-- **⑩ 引擎配置守卫（`lib/configguard.mjs`，v0.1.33）**：治「手滑把引擎配置写成 3 字节、聊天后端掉线 40 分钟」。一条 `-replace` 抛错、变量成 `$null`、下一条写文件语句照跑——提示词劝不住，做成机制：体检→备份读回校验→内存改对象（内核里没有字符串替换这条入口）→断言 args 条数＋目标值→无 BOM 落盘→复读，不过当场用备份还原。工具 `dsh_xwide_thought_chain_configguard`：get/validate/patrol/restore/dryRun 全套。
-- **⑪ 照做闸（`lib/gateobey.mjs`，v0.1.34）**：治「用户指一处、AI 改另一处还报改好了」。不看你说什么，只比对改后的盘上文件：C1 用户要的值真在盘上／C2 落在用户指的锚点作用域里（选择器 / `fn:函数名` / `L行号`）／C3 用户方案里的字面量也落了（换方案＝红）／C4 运行产物版本戳对得上。没过＝本次交付不成立，禁止说「完成」。
-- **⑪-C5 屏判（v0.1.37）**：显示类交付（改字色/位置/控件）判据在用户屏幕上，不在日志里——`shotFile` 必填：没图＝NEED_EVIDENCE；图比改动旧＝判红（拿旧图当验收）。
-- **经验库接线（刀5/6，v0.1.37）**：`dsh_xwide_thought_chain_lesson` 被纠正当场记一条「做错→做对」（五字段缺就打回），同一件事再犯第二次自动合并升硬线，下一轮注入段带出。此前该模块是孤儿（从没进主流程）。
+- **「自动重启」勾选（v0.1.41）**：聊天输入条上、「立即总结」左边多一个勾选框。改了插件 host 侧代码（`index.js` / `lib\*.mjs`）必须整进程重启才生效（`Ctrl+R` 不算）。**勾上**＝本轮结束时若发现改动比本进程启动时刻还新，就自己关本体再拉起（对话里先注入一句提醒）；**不勾（默认）**＝插件一个字都不做，人自己手动重启。**状态按会话记**：这条对话勾过就还是勾着（落盘 `data\restart\auto-restart.json`，键＝会话 id），新开对话默认不勾。内核 `lib\restart.mjs` 随插件分发——宿主 exe 现场认（可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀别的 Electron 应用）、PowerShell 部分当场生成到插件自己的 `data\restart\`、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。
+- **硬闸 `lib/hardgate.mjs`（v0.1.38）**：照做闸从「提示词里劝」升级成宿主层拦截——`tools/pre-execute` 记账、`agent/turn-stopping` 压住本轮并注入一条「还没结」的通知；只有 `obey` 拿到 GATE PASS 或达到注入上限（默认 2 次）才放行。全程 fail-open：本模块坏掉只退回软提示，绝不把会话卡死。记账按会话分文件（`armed-<会话ID>.json`），两个会话同时干活互不顶掉。
+- **纯查看的一轮不再被拦（v0.1.40）**：旧判据按「这句话里有动作词」记账，于是只核对不动文件的一轮也被当成交付、轮末被硬闸拦下。现在只认 `write/edit/patch/apply_patch/multiedit` 真跑过才记账。
+- **认错「用户原话」（v0.1.39）**：宿主会把注入块以 `role:"user"` 塞进会话，硬闸曾把它当成用户原话，导致那笔交付永远配不上 PASS。现在跳过带 `source.form` 的注入消息与已知注入标记。
+- **名片日期不再写死（v0.1.40）**：设置页那行日期改由宿主回 `versionDate`（读本包 `index.js` 落盘时间），读不到就不显示——绝不再印一个编好的日子误导「这已是新版」。
+- **自检不污染正式日志（v0.1.40）**：自检期间置 `XWIDE_SELFCHECK=1`，`logBoot` 改写到 `boot.selftest.log`；正式 `boot.log` 只留真宿主的装载行。
 
-界面实拍——设置页按功能分组，本批新增的「⑩ 引擎配置守卫」「⑪ 照做闸」在列表底部：
+### 更早的首页速览（v0.1.29 – v0.1.32）
 
-![设置页分组（⑩ 引擎配置守卫／⑪ 照做闸）](./assets/screenshot-settings-groups.png)
-
-任务面板（todo 全景＋按步数推断进度，多步活禁只看得见下一步）：
-
-![任务面板](./assets/screenshot-tasks-panel.png)
-
-作者名片（v0.1.37）：
-
-![X-Wide 思考链 v0.1.37 名片](./assets/idcard-v0.1.37.png)
-
-<details>
-<summary>上一批（v0.1.31 → v0.1.32）</summary>
-
-- **⑦ diff+语法检查（`lib/diffcheck.mjs`）**：治「说改了、实际没执行＝白烧算力」。每说完一轮「我改了 X」，claims 声称项逐个查 git 改动清单（**盘上没有＝当场 GATE FAIL**），改动的 `js/cjs/mjs/json/py` 逐个过语法闸（`node --check` / `JSON.parse` / `py_compile`），全绿才 GATE PASS。只读不改任何文件。判据：模型说「改完了」不算数，diff＋语法绿了才算。
-- **⑧ 图像通道预热（`lib/visionwarm.mjs`，治「发两次才回答」）**：病根不在模型——引擎冷启动后第一条带图消息要先拉图像编码器上 GPU，显存不够时 GPU 起不来，引擎**静默等满 `STRATA_VISION_READY_S`（老配置 300 秒）**才转 CPU，期间占住唯一槽位。本项在引擎端口「断→通」那一刻先发一张 32×32 测试图（内嵌 192 字节 PNG，零依赖）把编码器热起来，等待挪到后台；同一轮引擎启动只热一次，失败只记日志不抛错。设置项 `visionwarm.enabled`（默认开）／`.port`／`.timeoutS`（200 秒）／`.intervalSec`（30 秒）。配套引擎侧（属用户配置，不在包内）：env 加 `"STRATA_VISION_READY_S": "20"`。**同机 A/B 实测**：预热开 → 首张带图请求 849 ms；预热关 → 10,158 ms，净差 ≈9.3 秒（GPU 常驻路径；先前从日志时间差推的「省 ≈100 秒」属 CPU 回退场景，A/B 已推翻）。
-- **LLM 流水 + 反代（`lib/llmflow.mjs` / `lib/llmproxy.mjs`）**：本机反向代理 + 逐请求记账（正文字符数／思考字符数／`finish_reason`／工具调用／耗时）落 `data/llm_flow.jsonl`，专抓「显示已完成、回复框空白」这类空回合——Qwen3 类模型 EOS 落在思考段里＝正文 0 字节，界面就是空白。
-- **脱敏**：作者名片里的邮箱已从公开物移除，只留 GitHub ／ B 站链接。
-</details>
-
-<details>
-<summary>上一批（v0.1.29 → v0.1.31）</summary>
-
-- **C8 改动↔装载对账（v0.1.30）**：源码面 ↔ 装载面逐文件比 SHA1，专治「我改了、装载拷贝还是旧的、你重启没用」。`selfcheck.syncPairs` 自定义目录对。
-- **C9 缺件装载预检（v0.1.30）**：近 N 小时动过的插件，`index.js` 相对引用逐个查存在性——语法全绿≠装载不崩（病例 flip.js）。
-- **C10 GUI 无头验证通道（v0.1.31）**：GUI 启动 token 只打 stdout 不落盘，AI 的无头浏览器 401 进不了设置页。`selfcheck.webUrlFile` 指向启动器重定向日志后，自检从里面找带 `?token=` 的地址（打码回显）——通道在不在，从此是自检的一条，不是每次现场抓瞎。
+- **C8 改动↔装载对账 / C9 缺件装载预检 / C10 GUI 无头验证通道**：见 [CHANGELOG.md](./CHANGELOG.md)。
 
 - **重启前体检闸**（`lib/bootcheck.mjs`，新增）：防「写程序把 DSH 写坏到开不了机」。两道关——用宿主自带 node 对 profile `local-plugins` 下**全部插件**的 `.js/.mjs/.cjs` 跑 `--check`；再 tail `harness.log` 扫已知装载崩溃签名。全绿才提示「可以重启」。总开关 `bootcheck.enabled`（默认开），**平时不扫不跑**，只在点「跑体检」那一刻动。
 - **8080 看门狗并入设置页**（`lib/watchdog.mjs`）：真 TCP 探活 → 连续 N 次确认才算 DOWN → 冷却＋每小时上限防重启风暴 → 按当前活模型查表拉起对应启动器 → 重启后复验端口；聊天路由切云端时自动休眠。默认关（开启＝授权引擎崩时自动重启本地后端）。
@@ -54,8 +32,6 @@
 - **经验库自长**（`lib/lessons-user.mjs`）：使用者自己攒的「做错→做对」条目存 `data/lessons-user.json`，升级插件不动它、不进包；同条第二次命中自动 promoted。
 - **退役体外哨兵**：`lib/sentinel.mjs` → `sentinel.mjs.retired-2026-11-16`。原思路（注册开机自启计划任务裸起 DSH）作废——DSH 起来就带着看门狗，不必体外自启。
 - **发布前脱敏**：用户可见文案里的作者机器示例路径换成中性占位符，开机自检 C2「自家源码零死路径」由 NOT-PASS 转 PASS（现 7/7 全绿）；npm 包从 95 文件 / 1.58 MB 瘦到 18 文件 / 1.2 MB。
-
-</details>
 
 ---
 

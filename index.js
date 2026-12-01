@@ -26,20 +26,33 @@ import { createVisionWarmer } from "./lib/visionwarm.mjs";
 import { startLlmProxy } from "./lib/llmproxy.mjs";
 import { diffCheck } from "./lib/diffcheck.mjs";
 import { gateObey, readObeyState, obeyPromptLine } from "./lib/gateobey.mjs";
+import { createHardGate } from "./lib/hardgate.mjs"; // 硬闸：把「说完成前必须过照做闸」变成宿主层拦截，不再只是提示词
 import { loadUser, userLessonLines, readPending, addUser, pruneUser } from "./lib/lessons-user.mjs"; // 刀5：此前是孤儿模块（全插件没人 import），用户经验库＋复盘待办从没进主流程；刀6 补记入口
 import { bootCheck } from "./lib/bootcheck.mjs";
+import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.37";
+export const version = "0.1.41";
 
 // 包根派生自自身位置（零盘符字面量纪律）。修既有 ReferenceError：watchdog 启动路径读 cordis.patch.yml 用到 PKG，此前从未定义 → 看门狗自 11-16 起每次装载即静默崩。
 const PKG = path.dirname(fileURLToPath(import.meta.url));
 export const inject = ["tools", "systemPrompt", "settings"];
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+// 卡片日期（0.1.40）：此前 lib/client.js:414 写死 "2026-11-30"，版本升了它也不动，用户拿它当「是不是新版」的判据会看错。
+// 改成读本包 index.js 的落盘时间（本地日期），装载即取——改过包这个值就跟着变。
+const BUILD_DATE = (() => {
+  try {
+    const d = new Date(fs.statSync(fileURLToPath(import.meta.url)).mtimeMs);
+    const p = (n) => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  } catch { return ""; }
+})();
 const DATA = path.join(HERE, "data");
 const BACKUPS = path.join(DATA, "backups");
 const SETTINGS_FILE = path.join(DATA, "settings.json");
+// 硬闸实例（0.1.38）：apply() 挂载后留在这里，供工具/状态查看读 armed 与日志
+let HARDGATE = null;
 // 经验库：这一版从「做错→做对」里蒸出来的规则（随包发布，只读；顶层函数不偷外层 config）
 const LESSONS_FILE = path.join(HERE, "lib", "lessons.json");
 function readLessons() {
@@ -72,10 +85,15 @@ function lessonLines(n) {
 }
 const JOURNAL = path.join(DATA, "journal.jsonl");
 const BOOT_LOG = path.join(DATA, "boot.log");
+// 自检专用日志（0.1.40）：selfcheck 的 C3 会真 import + apply 本模块，把 "host: …" 写进正式 boot.log，
+// 导致「日志里有 vX」被当成「宿主已装载 vX」（2026-12-01 实证：v0.1.40 那批 host 行全是自检产物，宿主其实还在 0.1.38）。
+// 自检进程用 XWIDE_SELFCHECK=1 启动 → 改写 data\boot.selftest.log，正式 boot.log 只留真宿主。
+const SELFTEST_LOG = path.join(DATA, "boot.selftest.log");
+const bootLogPath = () => (process.env.XWIDE_SELFCHECK === "1" ? SELFTEST_LOG : BOOT_LOG);
 
 // 自带日志通道（本机插件 console.log 进不了 harness.log，实测 5 B 死通道；照样本 dsh-ui-tools 的 ui-tools-host.log 做法）
 function logBoot(msg) {
-  try { fs.mkdirSync(DATA, { recursive: true }); fs.appendFileSync(BOOT_LOG, new Date().toISOString() + " | v" + version + " | " + msg + "\n", "utf8"); } catch { /* 日志坏了不连累功能 */ }
+  try { fs.mkdirSync(DATA, { recursive: true }); fs.appendFileSync(bootLogPath(), new Date().toISOString() + " | v" + version + " | " + msg + "\n", "utf8"); } catch { /* 日志坏了不连累功能 */ }
 }
 
 // ── 微调设置：每项带说明＋分类（group）＋滑条区间（min/max），界面按分类分块渲染 ──────────────
@@ -140,6 +158,7 @@ export const SETTINGS_SCHEMA = [
   { key: "obey.enabled", type: "boolean", group: "obey", def: true, desc: "照做闸总开关：勾上（默认）＝工具可用，且 systemPrompt 常驻一句「说完成之前必须过闸」；不勾＝完全关掉（工具返回已关闭，注入也不写）。" },
   { key: "obey.window", type: "number", group: "obey", min: 3, max: 400, def: 25, desc: "锚点是「选择器/字面量」时，作用域按该处上下各 N 行算（3–400，默认 25）。往小调＝判得严（跨语句写进共享函数会被判「落点错位」，正是要抓的那种）；往大调＝松，容易把旁边的改动也算成「落在锚点里」。锚点写成 fn:函数名 或 L123 时这条不生效。" },
   { key: "obey.inject", type: "boolean", group: "obey", def: true, desc: "是否把「照做闸红着」写进 systemPrompt。红的时候多花约 120 字（≈120 token），绿了不占；关掉＝只有工具输出里看得到状态。" },
+  { key: "hardgate.enabled", type: "boolean", group: "obey", def: true, desc: "硬闸总开关（2026-12-01）：勾上（默认）＝本轮有交付却没过照做闸时，宿主不会结束这一轮，插件往下一步塞一条「先过闸再收工」的通知（最多塞 2 次防死锁，日志在 data\\hardgate\\hardgate.log）；不勾＝退回纯提示词，模型可以直接说「已完成」结束。" },
   { key: "visionwarm.enabled", type: "boolean", group: "visionwarm", def: true, desc: "总开关。勾上（默认）＝引擎端口掉线后重新恢复的那一刻，插件自动发一张 32×32 测试图把图像编码器热起来；关掉＝完全不发请求（引擎恢复原样，冷启动第一张图还是老行为）。" },
   { key: "visionwarm.port", type: "number", group: "visionwarm", min: 1, max: 65535, def: 8080, advanced: true, desc: "引擎端口（本机聊天后端＝8080，一般别动）。预热请求发到 http://127.0.0.1:该端口/v1/chat/completions。" },
   { key: "visionwarm.timeoutS", type: "number", group: "visionwarm", min: 10, max: 600, def: 200, advanced: true, desc: "预热请求最多等多少秒。CPU 回退热身实测要 119 秒，所以默认 200 秒给足；调到 30 秒以下基本只够测「编码器是不是热的」，不够等 CPU 热身完。" },
@@ -465,6 +484,50 @@ export function apply(ctx, config = {}) {
       logBoot("host: 屏幕判据注入 " + sj.length + " 行");
     }
 
+    // 硬闸（0.1.38）：照做闸的物理拦截。软提示会被无视，这里在宿主层顶住轮次，直到 GATE PASS 或注入上限。
+    if (S["obey.enabled"] && S["hardgate.enabled"]) {
+      try {
+        HARDGATE = createHardGate({
+          dataDir: DATA,
+          stateDir: path.join(DATA, "gate-obey"),
+          enabled: () => !!(S["obey.enabled"] && S["hardgate.enabled"]),
+        });
+        HARDGATE.install(ctx);
+        logBoot("host: 硬闸挂载（tools/pre-execute + agent/turn-stopping）");
+      } catch (e) {
+        logBoot("host: 硬闸挂载失败（fail-open，退回纯提示词）：" + ((e && e.message) || e));
+      }
+    }
+
+    // 0.1.41「自动重启」勾选（按会话，默认不勾）。判据＝插件自己的 host 代码比本进程启动时刻还新
+    // （改了 index.js / lib\*.mjs 必须整进程重启才生效，Ctrl+R 不算）。勾了才动，没勾＝一个字都不做，
+    // 由用户自己手动重启（用户 2026-12-01 原话：「勾上就是只要遇到需要重启的，它就自动重启，不勾上……就得你自己手动重启」）。
+    let LAST_SID = "";
+    const firedSids = new Set(); // 一条对话一次进程内只排一次，防重启风暴
+    const sidFromAgent = (agent) => { try { const s = agent && agent.session; return String((s && (s.id || s.sessionId || (s.identity && s.identity.id))) || ""); } catch { return ""; } };
+    const lastSid = () => LAST_SID;
+    if (typeof ctx.on === "function") {
+      ctx.on("tools/pre-execute", (exec, next) => { const s = sidFromAgent(exec && exec.agent); if (s) LAST_SID = s; return next(); });
+      ctx.on("agent/turn-stopping", (payload) => {
+        try {
+          const agent = payload && payload.agent;
+          const sid = sidFromAgent(agent);
+          if (sid) LAST_SID = sid; else return;
+          if (!autoGet({ dataDir: DATA, sid }).on) return;
+          const nr = needsRestart({ pluginRoot: HERE });
+          if (!nr.needed) return;
+          if (firedSids.has(sid)) return;
+          firedSids.add(sid);
+          const r = requestRestart({ dataDir: DATA, delaySec: 8 });
+          logBoot("autoRestart sid=" + sid + " ok=" + r.ok + " 改动=" + (nr.file || "?") + (r.ok ? " → 8 秒后整进程重启" : " 失败：" + r.text));
+          if (r.ok && agent && typeof agent.inject === "function") {
+            try { agent.inject("【自动重启】这条对话勾了「自动重启」：检测到插件 host 代码已改（" + path.basename(nr.file) + "）还没生效，8 秒后整进程重启；窗口会自动拉起，重新打开本对话继续。"); } catch (e) {}
+          }
+        } catch (e) { logBoot("autoRestart 异常（fail-open）：" + ((e && e.message) || e)); }
+      });
+      logBoot("host: 自动重启挂载（agent/turn-stopping，按会话勾选，默认不勾）");
+    }
+
     const render = (_a, v) => [{ type: "text", text: String((v && v.text) || "") }];
     const out = { schema: { type: "object", additionalProperties: true }, render };
 
@@ -601,7 +664,17 @@ export function apply(ctx, config = {}) {
             stateDir: path.join(DATA, "gate-obey"),
           });
           logBoot("obey: " + (r.verdict || "?") + (a.anchor ? " anchor=" + String(a.anchor).slice(0, 40) : ""));
-          return { ok: r.ok, text: r.text, verdict: r.verdict };
+          let hard = "";
+          if (String(a.op || "check") === "status") {
+            // 硬闸状态（0.1.38）：能看到「本轮还压着一笔没结的交付」以及最近 3 条拦截记录
+            try {
+              const armed = HARDGATE ? HARDGATE.readArmed() : JSON.parse(fs.readFileSync(path.join(DATA, "hardgate", "armed.json"), "utf8"));
+              hard = "\n\n【硬闸】" + (armed
+                ? "压着 1 笔未结交付（" + (armed.ts || "") + " 记录，已注入 " + Number(armed.inject || 0) + " 次）：" + String(armed.verbatim || "").slice(0, 80)
+                : "空（没有未结交付）") + "\n日志：" + path.join(DATA, "hardgate", "hardgate.log");
+            } catch { hard = ""; }
+          }
+          return { ok: r.ok, text: r.text + hard, verdict: r.verdict };
         },
         presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_obey", content: String((a && a.anchor) || "照做闸") }),
         presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_obey", content: String((r && r.text) || "").slice(0, 3000) }),
@@ -895,8 +968,32 @@ export function apply(ctx, config = {}) {
                 logBoot("route: diffcheck-selftest verdict=" + (r.verdict || "?"));
                 return reply({ ok: !!r.ok, text: r.text });
               }
+              // 0.1.41「重启宿主」：改了 local-plugins 的 host 代码必须整进程重启（Ctrl+R 不重载插件模块）。
+              // 勾选＝按会话记，落盘（用户原话：「只针对当前对话…下回重启当前对话，勾上了就是勾上了，没勾就是没勾」）
+              // → 存 data\restart\auto-restart.json，键＝sessionId；新会话没记录＝不勾。
+              if (action === "restart-state") {
+                const sid = String(body.sid || "") || lastSid();
+                const a = autoGet({ dataDir: DATA, sid });
+                const nr = needsRestart({ pluginRoot: HERE });
+                return reply({ ok: true, sid, on: a.on, needed: nr.needed, file: nr.file, log: restartLog({ dataDir: DATA, n: 6 }).lines });
+              }
+              if (action === "restart-auto") {
+                const sid = String(body.sid || "") || lastSid();
+                const r = autoSet({ dataDir: DATA, sid, on: body.on === true });
+                logBoot("route: restart-auto sid=" + sid + " on=" + (body.on === true) + " ok=" + r.ok);
+                return reply({ ok: r.ok, on: body.on === true, sid, text: r.text });
+              }
+              // dryRun＝只验证脱离进程能活过宿主被杀，不动任何进程；手动真重启要 confirm=true（防误点掉会话）
+              if (action === "restart") {
+                const dry = body.dryRun === true;
+                if (!dry && body.confirm !== true) return reply({ ok: false, text: "重启会关掉当前窗口（本会话要重新打开），需二次确认。" });
+                const r = requestRestart({ dataDir: DATA, delaySec: dry ? 6 : Number(body.delaySec) || 5, dryRun: dry });
+                logBoot("route: restart dry=" + dry + " ok=" + r.ok + (r.exe ? " exe=" + r.exe : "") + (r.text ? " " + r.text : ""));
+                return reply({ ok: r.ok, text: r.text, exe: r.exe || "", log: restartLog({ dataDir: DATA, n: 6 }).lines });
+              }
+              if (action === "restart-log") return reply({ ok: true, lines: restartLog({ dataDir: DATA, n: 12 }).lines, file: restartLog({ dataDir: DATA, n: 1 }).file, exe: hostExe() });
               return reply({
-                ok: true, version,
+                ok: true, version, versionDate: BUILD_DATE,
                 groups: SETTINGS_GROUPS,
                 items: SETTINGS_SCHEMA.map(m => ({ key: m.key, type: m.type, group: m.group, min: m.min, max: m.max, def: m.def, desc: m.desc })),
                 presets: allPresets(),

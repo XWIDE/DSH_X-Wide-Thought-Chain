@@ -2,6 +2,42 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.41] - 2026-12-01
+
+### 新增
+- **「自动重启」勾选（聊天输入条上，「立即总结」左边）**：改了插件 host 侧代码（`index.js` / `lib\*.mjs`）必须整进程重启才生效（`Ctrl+R` 只重载 Web 外壳），以前要用户自己去命令行跑脚本。现在聊天输入条上多一个勾选框：
+  - **勾上** ＝ 本轮结束时若发现插件 host 代码比本进程启动时刻还新，就自动关本体再拉起（并在对话里注入一句提醒）；
+  - **不勾（默认）** ＝ 插件一个字都不做，重启由人手动来；
+  - **状态按会话记**（用户原话：「只针对当前对话。你下回重启当前对话，你勾上了就是勾上了，没勾就是没勾」）→ 落盘 `data\restart\auto-restart.json`，键＝会话 id，整进程重启后读回来；新会话没记录＝不勾。
+- `lib\restart.mjs`（随插件分发，不依赖任何机器上的外部脚本）：宿主 exe 现场认（`process.execPath`，可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀）、需要 PowerShell 的部分当场生成到插件自己的 `data\restart\`、纯 ASCII 日志（PS 5.1 中文乱码踩过）、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。
+- 路由动作：`restart-state`（读勾选＋是否确有未生效改动）、`restart-auto`（改勾选，按 sid）、`restart`（手动排程，需 `confirm=true`；`dryRun=true` 只验脱离进程不动进程）、`restart-log`。
+
+### 已知未验到
+- 「脱离进程能否活过宿主被杀」在本机工具沙箱里**验不了**：沙箱用 Job Object 把整棵子进程树连锅端（同一个病解释了 2026-12-01 那次 `F:\dsh\restart-dsh.ps1` 没开火）。同一假设试两次无进展即停手，改成把 `REQUESTED` / `SPAWN-FAIL` 记进盘上等真重启那一轮的读数；若落在 `REQUESTED` 就再无下文，下版换投递方式（WMI/CIM 异步建进程）。
+
+## [0.1.40] - 2026-12-01
+
+### 修复
+- **纯查看的一轮也会被当成交付**：旧判据是「用户那句话里有动作词就记账」，于是「跟 VERSION 和 CHANGELOG 对齐一下，确认 0.1.40 三处一致」这种**只核对不动文件**的一轮也落一笔账（`ARM … write=false`），轮末被硬闸注入拦下。现在只认 `write/edit/patch/apply_patch/multiedit` 真跑过才记账（`lib\hardgate.mjs:157`），去掉了 `INSTRUCTION_RE` 文本猜测。
+- **名片日期是写死的假日期**：`lib/client.js:414` 把 `2026-11-30` 当字面量渲染，版本升到 0.1.39 它照样显示 11-30 —— 用户拿这行当「盘上是不是新版」的判据，会被误导（原话：「既然改过日期，应该是新的了吧。今天是12月1号」）。现在宿主在设置载荷里回 `versionDate`（读本包 `index.js` 的落盘时间，本地日期），客户端只渲染这个值；读不到就不显示日期，绝不再印一个编的日子。
+- **自检污染正式 boot.log**：`selfcheck` 的 C3 会真 import + apply 一次插件，把 `host: …` 行写进 `data\boot.log`，于是「日志里出现 v0.1.40」被当成「宿主已装载 0.1.40」（2026-12-01 实测：那批 v0.1.40 的 host 行全是自检产物，宿主其实还在 0.1.38）。现在自检期间临时置 `XWIDE_SELFCHECK=1`（`finally` 还原，绝不改宿主进程环境），`logBoot` 据它改写到 `data\boot.selftest.log`；正式 `boot.log` 只留真宿主。判据改用：DSH 进程启动时间 / 设置页那行版本字。
+
+## [0.1.39] - 2026-12-01
+
+### 修复
+- **认错「用户原话」**：实测发现宿主把 hindsight 提醒这类注入块以 `role:"user"` 塞进会话，硬闸把它当成了用户原话，导致这一笔交付永远配不上 GATE PASS、被连拦两次才放行。`lastUserText` 现在跳过：带 `source.form` 的注入消息、已知注入块标记（`<hindsight_pages>` / `<system-reminder>` / `<untrusted-memory>` / `【灵枢最近记忆】` / `[bili]` 等）、以及超过 6000 字的块。
+- 单测补 3 条：真话在前注入在后取真话、只有注入块时取空、`form:"notice"` 不算人话。
+
+## [0.1.38] - 2026-12-01
+
+治「防御只在提示词里、模型可以直接说完成」：照做闸从软提示升级成宿主层硬闸。用户原话：「X-Wide 思考链应该是有这种防御性的功能，但它好像没有起作用……升级它，让它变成一个有用的东西」。
+- **硬闸 `lib/hardgate.mjs`（新）**：挂在宿主两个已实证的口子上 —— `tools/pre-execute` 记账（用户这轮带指令动词，或 write/edit 真动了文件 → 落 `data\hardgate\armed.json`，同时抓出这轮「要落的值」）；`agent/turn-stopping` 拦截（本轮要结束时若这笔交付还没结，就用 `agent.inject()` 往下一步塞一条硬闸通知，宿主因此不会关闭这一轮，源码注释即「can steer to keep it open」）。
+- **解除条件只有两个**：调用 `dsh_xwide_thought_chain_obey` 拿到 GATE PASS（状态文件 mtime 晚于记账时间，旧 PASS 不认）；或注入次数达到上限（默认 2 次，防死锁）。
+- **fail-open 纪律**：所有 hook 全程 try/catch，`agent.inject` 不存在、注入抛错、会话结构异常一律放行并写日志 —— 硬闸坏掉只能退回原来的软提示，绝不允许因为本模块把用户会话卡死。
+- **多会话互不覆盖**：记账文件从单份 `armed.json` 改成 `data\hardgate\armed-<会话ID>.json`，每次 `agent/turn-stopping` 只认本会话那笔交付——两个会话同时干活时，B 的新指令不会顶掉 A 压着的交付，A 说「完成」照样被拦。
+- **放行也按会话认**：`gate-obey.json` 是全局一份，A 会话的 GATE PASS 不再放行 B 会话压着的交付（按用户原话比对，前半句一致才算同一笔）；提示词里那行「🔴 照做闸 RED」只显示 30 分钟内的，不再挂进后面每一次新会话。
+- **可观察**：`data\hardgate\hardgate.log` 记 ARM / INJECT / RELEASE（带 sid）与放行原因；`dsh_xwide_thought_chain_obey(op="status")` 输出多一行「【硬闸】」当前压没压着交付。设置新增 `hardgate.enabled`（默认 true，不勾＝退回纯提示词）。
+- 生效范围：宿主插件，重启 DSH 后生效（本地模型/客户端 bundle 不涉及）。
 ## [0.1.37] - 2026-11-30
 
 治「显示类交付拿日志当验收」：v0.1.34 的照做闸只核盘上文件（C1-C4），但改字色/位置/控件这类活，判据在用户屏幕上——代码里落了值≠界面看得见。本版补 C5。名片同步：宿主实测行更新到 0.2.2-rc.5。
