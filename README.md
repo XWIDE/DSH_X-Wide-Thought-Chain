@@ -1,6 +1,6 @@
 ![X-WIDE · I BELIEVE](./assets/xwide.png)
 
-# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.41
+# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.42
 
 > 把一条排障/交付的**思考链**装进 DeepSeek Harness，外加一个**零依赖开机自检**：DSH 升级、安装目录改名、插件丢失时，不再靠人肉从头摸形状。
 
@@ -11,11 +11,11 @@
 
 ---
 
-## 本版本更新了什么（v0.1.38 → v0.1.41）
+## 本版本更新了什么（v0.1.38 → v0.1.42）
 
 逐版明细见 [CHANGELOG.md](./CHANGELOG.md)，这一段是首页速览：
 
-- **「自动重启」勾选（v0.1.41）**：聊天输入条上、「立即总结」左边多一个勾选框。改了插件 host 侧代码（`index.js` / `lib\*.mjs`）必须整进程重启才生效（`Ctrl+R` 不算）。**勾上**＝本轮结束时若发现改动比本进程启动时刻还新，就自己关本体再拉起（对话里先注入一句提醒）；**不勾（默认）**＝插件一个字都不做，人自己手动重启。**状态按会话记**：这条对话勾过就还是勾着（落盘 `data\restart\auto-restart.json`，键＝会话 id），新开对话默认不勾。内核 `lib\restart.mjs` 随插件分发——宿主 exe 现场认（可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀别的 Electron 应用）、PowerShell 部分当场生成到插件自己的 `data\restart\`、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。鼠标停在勾选框上有**自绘悬浮说明**（一停就出，文案跟着勾没勾变），两边都写明「只对当前这条对话有效」。
+- **「自动重启」勾选（v0.1.41）**：聊天输入条上、「立即总结」左边多一个勾选框。改了插件 host 侧代码（`index.js` / `lib\*.mjs`）必须整进程重启才生效（`Ctrl+R` 不算）。**勾上**＝本轮结束时若发现改动比本进程启动时刻还新，就自己关本体再拉起（对话里先注入一句提醒）；**不勾（默认）**＝插件一个字都不做，人自己手动重启。**状态按会话记**：这条对话勾过就还是勾着（落盘 `data\restart\auto-restart.json`，键＝会话 id），新开对话默认不勾。内核 `lib\restart.mjs` 随插件分发——宿主 exe 现场认（可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀别的 Electron 应用）、PowerShell 部分当场生成到插件自己的 `data\restart\`、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。鼠标停在勾选框上有**自绘悬浮说明**（一停就出，文案跟着勾没勾变），两边都写明「只对当前这条对话有效」。**v0.1.42 修掉了它不触发的 bug**：0.1.41 取会话 id 用的是 `agent.session.id`，这版宿主上不存在（真字段 `agent.session.header.id`），sid 恒为空串导致整条链在第一个 return 就断；现在逐级兜底并打了无条件诊断日志，`boot.log` 里能看到 `autoRestart 检查 sid=session-… 勾=… 需重启=…`。
 
 ![自动重启勾选（聊天输入条上，「立即总结」左边；勾上后文案变「自动重启 开」）](./assets/screenshot-autorestart-checkbox.png)
 - **硬闸 `lib/hardgate.mjs`（v0.1.38）**：照做闸从「提示词里劝」升级成宿主层拦截——`tools/pre-execute` 记账、`agent/turn-stopping` 压住本轮并注入一条「还没结」的通知；只有 `obey` 拿到 GATE PASS 或达到注入上限（默认 2 次）才放行。全程 fail-open：本模块坏掉只退回软提示，绝不把会话卡死。记账按会话分文件（`armed-<会话ID>.json`），两个会话同时干活互不顶掉。
