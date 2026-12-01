@@ -10,6 +10,7 @@
   - **不勾（默认）** ＝ 插件一个字都不做，重启由人手动来；
   - **状态按会话记**（用户原话：「只针对当前对话。你下回重启当前对话，你勾上了就是勾上了，没勾就是没勾」）→ 落盘 `data\restart\auto-restart.json`，键＝会话 id，整进程重启后读回来；新会话没记录＝不勾。
 - `lib\restart.mjs`（随插件分发，不依赖任何机器上的外部脚本）：宿主 exe 现场认（`process.execPath`，可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀）、需要 PowerShell 的部分当场生成到插件自己的 `data\restart\`、纯 ASCII 日志（PS 5.1 中文乱码踩过）、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。
+- 勾选框带**自绘悬浮说明**（鼠标一停就出，不是等 1 秒的系统 `title`）：文案跟着勾没勾变 —— 勾上＝「这条对话里改了必须整进程重启才生效的插件代码，本轮结束插件就自己关本体再拉起来」；不勾＝「插件不会自己重启，需要时你自己关掉再打开」；两边都写明**只对当前这条对话有效**，新对话默认不勾。
 - 路由动作：`restart-state`（读勾选＋是否确有未生效改动）、`restart-auto`（改勾选，按 sid）、`restart`（手动排程，需 `confirm=true`；`dryRun=true` 只验脱离进程不动进程）、`restart-log`。
 
 ### 已验到 / 仍未验到
