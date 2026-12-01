@@ -12,8 +12,9 @@
 - `lib\restart.mjs`（随插件分发，不依赖任何机器上的外部脚本）：宿主 exe 现场认（`process.execPath`，可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀）、需要 PowerShell 的部分当场生成到插件自己的 `data\restart\`、纯 ASCII 日志（PS 5.1 中文乱码踩过）、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。
 - 路由动作：`restart-state`（读勾选＋是否确有未生效改动）、`restart-auto`（改勾选，按 sid）、`restart`（手动排程，需 `confirm=true`；`dryRun=true` 只验脱离进程不动进程）、`restart-log`。
 
-### 已知未验到
-- 「脱离进程能否活过宿主被杀」在本机工具沙箱里**验不了**：沙箱用 Job Object 把整棵子进程树连锅端（同一个病解释了 2026-12-01 那次 `F:\dsh\restart-dsh.ps1` 没开火）。同一假设试两次无进展即停手，改成把 `REQUESTED` / `SPAWN-FAIL` 记进盘上等真重启那一轮的读数；若落在 `REQUESTED` 就再无下文，下版换投递方式（WMI/CIM 异步建进程）。
+### 已验到 / 仍未验到
+- **脱离进程能活过宿主被杀 —— 已实测通**：Node `detached` 起的子进程会被本机工具沙箱的 Job Object 连锅端（三次无产出，同假设两次无进展即停手换路）；改用 **WMI/CIM 异步建进程**（`Invoke-CimMethod Win32_Process Create`，父进程是 WmiPrvSE，不在那个 Job 里）后端到端跑通。真重启一轮的读数：`old pids=2508,2640,15584,27624,29588,30128` → **`OK new_main_pid=29076`**，新进程装载 v0.1.41，GUI 换端口后正常。
+- **仍未验到**：CIM 这条投递目前是在会话外用命令行验证的，`lib\restart.mjs` 内核走的还是 Node `detached`。所以勾上后若日志停在 `REQUESTED` 再无下文，就是撞上同一个 Job Object——下版把 CIM 提为首选投递。手动路由 `dryRun=true` 可当场分辨走的是哪条。
 
 ## [0.1.40] - 2026-12-01
 
