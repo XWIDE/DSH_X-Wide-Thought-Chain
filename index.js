@@ -32,7 +32,22 @@ import { bootCheck } from "./lib/bootcheck.mjs";
 import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart, cancelRestart, pendingState } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.46";
+export const version = "0.1.47";
+
+// 2026-12-03 一次性凭据（用户原话：「钉，加一次性凭据」）。病根：restart-auto 路由本身没闸,
+//   任何能 POST 它的东西都能把 on 写成 true,勾一旦为真,后面重启就全"合法"了 —— 上一版的闸
+//   只拦"用勾",没拦"造勾"。现在造勾必须先领一个每次开机随机、用过即废的 token：
+//   页面加载时领（走浏览器同源会话），AI 从本机发请求拿不到（GUI 对非浏览器调用返 401）。
+//   如实写明边界：这挡的是"不经界面的程序化造勾",不是密码学意义上的身份认证 ——
+//   真拿到浏览器同源通道的人仍然能领。取消勾选(on=false)永远不需要凭据,那个方向是安全的。
+let ARM_TOKEN = "";
+const newArmToken = () => {
+  ARM_TOKEN = (globalThis.crypto && globalThis.crypto.randomUUID)
+    ? globalThis.crypto.randomUUID().replace(/-/g, "")
+    : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  return ARM_TOKEN;
+};
+newArmToken();
 
 // 包根派生自自身位置（零盘符字面量纪律）。修既有 ReferenceError：watchdog 启动路径读 cordis.patch.yml 用到 PKG，此前从未定义 → 看门狗自 11-16 起每次装载即静默崩。
 const PKG = path.dirname(fileURLToPath(import.meta.url));
@@ -995,7 +1010,17 @@ export function apply(ctx, config = {}) {
                 const nr = needsRestart({ pluginRoot: HERE });
                 return reply({ ok: true, sid, on: a.on, needed: nr.needed, file: nr.file, log: restartLog({ dataDir: DATA, n: 6 }).lines });
               }
+              if (action === "arm-token") {
+                // 领一次性凭据：只发新不旧,领一次换一次
+                return reply({ ok: true, token: newArmToken() });
+              }
               if (action === "restart-auto") {
+                const wantOn = body.on === true;
+                if (wantOn && String(body.armToken || "") !== ARM_TOKEN) {
+                  logBoot("route: restart-auto 拒绝(缺一次性凭据或凭据已废) sid=" + lastSid());
+                  return reply({ ok: false, on: false, text: "缺少有效的一次性凭据，未写入勾选" });
+                }
+                if (wantOn) newArmToken(); // 用过即废
                 // 2026-12-02 病根：前端传的 sid 是从 URL/DOM 猜的（实测写成 b5fc9f8a…/session-10b3f346…），
                 //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
                 //   host 侧 LAST_SID 才是权威，改成优先用它，前端传的只兜底。
