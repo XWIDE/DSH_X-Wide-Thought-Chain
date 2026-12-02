@@ -2,6 +2,35 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.43] - 2026-12-02
+
+### 修复
+- **「排程说成功、进程从不重启」（0.1.41/0.1.42 的功能级 bug，两层叠加）**：
+  1. **认宿主认错**：插件被独立 node 拉起时 `process.execPath` 是随包 `node.exe`，护栏判定「通用进程名，怕误杀」直接拒绝。现在 `hostExe()` 逐级兜底：`DSH_HOST_EXE` → `execPath`（非通用名）→ **扫活进程里带 Harness/DSH 特征的主 exe** → 由环境变量推导的常见安装位置。读数：`hostExe=F:\deepseekharness\DeepSeek Harness.exe`（本机是靠活进程扫描命中的，不是靠写死路径）。
+  2. **拉起的脚本根本不执行**：node `spawn(powershell, {detached:true})` 在 Electron 宿主内实测不落地（最小复现： spawned 一个只追加文件的 ps1，返回了 pid 但文件 4 秒后仍不存在）。盘上佐证——12-02 全天 `restart.log` 只有 `REQUESTED`，**没有一行脚本自己写的 `start`**；12-01 那几次成功全是人工直接跑脚本，插件这条路从未通过。这就是用户说的「表面看上去什么都看不出来」。
+- **主路改成 WMI 建进程**（`Invoke-CimMethod Win32_Process Create`）：父进程是 WmiPrvSE 系统服务，天然脱离宿主进程树，宿主被杀不影响它。本机对照实验：WMI+powershell 直起 ✅ 落盘；schtasks 建任务 ❌ Access denied；WMI+cmd.exe 包装 ❌ 不执行——所以走直起，exe 路径改由参数文件 `restart-exe.txt` 传入（含空格不被劈）。原 spawn 保留为兜底，两路各写日志行可辨。
+- **「取消」杀的是真在倒计时的进程**：以前只记 spawn 的 pid，走 WMI 时那个 pid 根本不是倒计时的那个 → 点了取消到点照样重启。现在同时取回 `ProcessId` 写进 `pending.json`。读数：`CANCEL ok=true` + survivor 计数 `3→3`（没动手）。
+- **共享卫生**：`hostExe()` 末选清单去掉写死的盘符与带用户名的绝对路径，改成从 `LOCALAPPDATA / ProgramFiles / SystemDrive` 推导——插件要随包分发到别人机器上。
+
+### 实测（端到端，非语法闸）
+- 试运行：`WMI ok` → 脚本自己写下 `start delay=5 dry=1 exe=F:\deepseekharness\DeepSeek Harness.exe` → 5 秒后 `dryrun survivor=…`（活过了排程时刻）。
+- 真重启（人工发起）：`start delay=25 dry=0` → `old pids=3824,…` → `OK new_main_pid=10868` → `done`，新进程全部换号。
+- **自动触发（勾选后由 `agent/turn-stopping` 自己发起，人一行命令都没跑）**：`start delay=7 dry=0` → `old pids=10868,…` → `OK new_main_pid=30536` → `done`。
+
+### 仍未验到
+- 倒计时**进度条**（`lib/client.js` 里的 `[data-xw-restartbar]`）至今没有 DOM 级证据（`offsetParent!==null && height>0`）——客户端 bundle 要随整进程重启才重建，本版只保证代码在盘上、逻辑接的是 `pending.json` 的 `killAt/delaySec`。
+- 非 Windows 平台仍返回 unsupported，未在真机验证过。
+
+## [0.1.42] - 2026-12-01
+
+### 修复
+- **「自动重启」勾上也永远不触发（0.1.41 的功能级 bug）**：钩子取会话 id 用的是 `agent.session.id`，这版宿主上**没有这个字段** —— 真字段是 **`agent.session.header.id`**（证据：`node_modules\@vectorize-io\hindsight-coding-agents\dist\dsh.js:19214 / 19222 / 19243 / 19248` 四处都用它）。sid 恒为空串 → 在第一个 `return` 就断，而且因为「取不到就 return」连日志都不打，坏了整天不可见。现在按 `header.id → header.sessionId → session.id → agent.id` 逐级兜底，并把静默分支改成**无条件诊断日志**。
+  - 判定器读数（改前 / 改后）：改前 `boot.log` 全量 grep `autoRestart` ＝ **0 行**；改后立刻落 `2026-12-01T10:57:09.028Z | autoRestart 检查 sid=session-28f54b40-… 勾=false 需重启=false` —— sid 拿到了，链路通；这次没触发是「本对话未勾选 + 无待生效改动」＝设计如此。
+
+### 仍未验到
+- **悬浮说明的渲染证据仍缺**：照做闸停在 `NEED_EVIDENCE`（C0/C1/C2 绿，C5 缺用户截图）。本机无头验不了渲染（GUI 端口每轮换、`/` 返 401），这条只能等界面截图补上。
+- CIM 投递仍未收进 `lib\restart.mjs` 内核（走的还是 Node `detached`），与 0.1.41 同。
+
 ## [0.1.41] - 2026-12-01
 
 ### 新增

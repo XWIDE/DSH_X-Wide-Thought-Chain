@@ -29,10 +29,10 @@ import { gateObey, readObeyState, obeyPromptLine } from "./lib/gateobey.mjs";
 import { createHardGate } from "./lib/hardgate.mjs"; // 硬闸：把「说完成前必须过照做闸」变成宿主层拦截，不再只是提示词
 import { loadUser, userLessonLines, readPending, addUser, pruneUser } from "./lib/lessons-user.mjs"; // 刀5：此前是孤儿模块（全插件没人 import），用户经验库＋复盘待办从没进主流程；刀6 补记入口
 import { bootCheck } from "./lib/bootcheck.mjs";
-import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
+import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart, cancelRestart, pendingState } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.41";
+export const version = "0.1.43";
 
 // 包根派生自自身位置（零盘符字面量纪律）。修既有 ReferenceError：watchdog 启动路径读 cordis.patch.yml 用到 PKG，此前从未定义 → 看门狗自 11-16 起每次装载即静默崩。
 const PKG = path.dirname(fileURLToPath(import.meta.url));
@@ -504,7 +504,15 @@ export function apply(ctx, config = {}) {
     // 由用户自己手动重启（用户 2026-12-01 原话：「勾上就是只要遇到需要重启的，它就自动重启，不勾上……就得你自己手动重启」）。
     let LAST_SID = "";
     const firedSids = new Set(); // 一条对话一次进程内只排一次，防重启风暴
-    const sidFromAgent = (agent) => { try { const s = agent && agent.session; return String((s && (s.id || s.sessionId || (s.identity && s.identity.id))) || ""); } catch { return ""; } };
+    // 实测宿主字段名是 session.header.id（见 @vectorize-io/hindsight-coding-agents/dist/dsh.js:19214 liveAgents.set(agent.session.header.id, …)）。
+    // 之前读的 session.id 在这版宿主上不存在 → sid 恒为空串 → 整条自动重启链在第一个 return 就断了（2026-12-01 实测 bug）。
+    const sidFromAgent = (agent) => {
+      try {
+        const s = agent && agent.session;
+        const h = s && s.header;
+        return String((h && (h.id || h.sessionId)) || (s && (s.id || s.sessionId)) || (agent && agent.id) || "");
+      } catch { return ""; }
+    };
     const lastSid = () => LAST_SID;
     if (typeof ctx.on === "function") {
       ctx.on("tools/pre-execute", (exec, next) => { const s = sidFromAgent(exec && exec.agent); if (s) LAST_SID = s; return next(); });
@@ -512,16 +520,23 @@ export function apply(ctx, config = {}) {
         try {
           const agent = payload && payload.agent;
           const sid = sidFromAgent(agent);
-          if (sid) LAST_SID = sid; else return;
-          if (!autoGet({ dataDir: DATA, sid }).on) return;
+          if (sid) LAST_SID = sid; else { logBoot("autoRestart 跳过：宿主没给 sid（payload 键=" + Object.keys(payload || {}).join(",") + "）"); return; }
+          const onNow = autoGet({ dataDir: DATA, sid }).on;
           const nr = needsRestart({ pluginRoot: HERE });
+          logBoot("autoRestart 检查 sid=" + sid + " 勾=" + onNow + " 需重启=" + nr.needed + (nr.file ? " 改动=" + path.basename(nr.file) : ""));
+          if (!onNow) return;
           if (!nr.needed) return;
           if (firedSids.has(sid)) return;
           firedSids.add(sid);
-          const r = requestRestart({ dataDir: DATA, delaySec: 8 });
-          logBoot("autoRestart sid=" + sid + " ok=" + r.ok + " 改动=" + (nr.file || "?") + (r.ok ? " → 8 秒后整进程重启" : " 失败：" + r.text));
+          const r = requestRestart({ dataDir: DATA, delaySec: 7 });
+          logBoot("autoRestart sid=" + sid + " ok=" + r.ok + " 改动=" + (nr.file || "?") + (r.ok ? " → 7 秒后整进程重启" : " 失败：" + r.text));
           if (r.ok && agent && typeof agent.inject === "function") {
-            try { agent.inject("【自动重启】这条对话勾了「自动重启」：检测到插件 host 代码已改（" + path.basename(nr.file) + "）还没生效，8 秒后整进程重启；窗口会自动拉起，重新打开本对话继续。"); } catch (e) {}
+            // 2026-12-02 修复：inject 必须传 message 对象（宿主持久化校验 inserted[] 每项须为 JSON 对象，
+            // 裸字符串会写坏 session.v4.jsonl.zstd 导致整个会话加载失败——实测烧掉一个会话）。
+            try {
+              const txt = "【自动重启】这条对话勾了「自动重启」：检测到插件 host 代码已改（" + path.basename(nr.file) + "）还没生效，7 秒后整进程重启；界面会亮倒计时，可点「取消」中止，或等它自动关窗重开。";
+              agent.inject({ content: [{ type: "text", text: txt }], source: { kind: "user" }, role: "user", id: (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : "xwide-restart-note-" + Date.now() });
+            } catch (e) {}
           }
         } catch (e) { logBoot("autoRestart 异常（fail-open）：" + ((e && e.message) || e)); }
       });
@@ -972,15 +987,21 @@ export function apply(ctx, config = {}) {
               // 勾选＝按会话记，落盘（用户原话：「只针对当前对话…下回重启当前对话，勾上了就是勾上了，没勾就是没勾」）
               // → 存 data\restart\auto-restart.json，键＝sessionId；新会话没记录＝不勾。
               if (action === "restart-state") {
-                const sid = String(body.sid || "") || lastSid();
+                // 2026-12-02 病根：前端传的 sid 是从 URL/DOM 猜的（实测写成 b5fc9f8a…/session-10b3f346…），
+                //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
+                //   host 侧 LAST_SID 才是权威，改成优先用它，前端传的只兜底。
+                const sid = lastSid() || String(body.sid || "");
                 const a = autoGet({ dataDir: DATA, sid });
                 const nr = needsRestart({ pluginRoot: HERE });
                 return reply({ ok: true, sid, on: a.on, needed: nr.needed, file: nr.file, log: restartLog({ dataDir: DATA, n: 6 }).lines });
               }
               if (action === "restart-auto") {
-                const sid = String(body.sid || "") || lastSid();
+                // 2026-12-02 病根：前端传的 sid 是从 URL/DOM 猜的（实测写成 b5fc9f8a…/session-10b3f346…），
+                //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
+                //   host 侧 LAST_SID 才是权威，改成优先用它，前端传的只兜底。
+                const sid = lastSid() || String(body.sid || "");
                 const r = autoSet({ dataDir: DATA, sid, on: body.on === true });
-                logBoot("route: restart-auto sid=" + sid + " on=" + (body.on === true) + " ok=" + r.ok);
+                logBoot("route: restart-auto sid=" + sid + " on=" + (body.on === true) + " ok=" + r.ok + " 前端勾选框原值=" + (body.cbState === true ? "开" : body.cbState === false ? "关" : "?"));
                 return reply({ ok: r.ok, on: body.on === true, sid, text: r.text });
               }
               // dryRun＝只验证脱离进程能活过宿主被杀，不动任何进程；手动真重启要 confirm=true（防误点掉会话）
@@ -992,6 +1013,9 @@ export function apply(ctx, config = {}) {
                 return reply({ ok: r.ok, text: r.text, exe: r.exe || "", log: restartLog({ dataDir: DATA, n: 6 }).lines });
               }
               if (action === "restart-log") return reply({ ok: true, lines: restartLog({ dataDir: DATA, n: 12 }).lines, file: restartLog({ dataDir: DATA, n: 1 }).file, exe: hostExe() });
+              // 2026-12-02 倒计时功能：界面轮询排程状态（还剩几秒），以及点「取消」终止排程。
+              if (action === "restart-pending") return reply(Object.assign({ ok: true }, pendingState({ dataDir: DATA })));
+              if (action === "restart-cancel") { const r = cancelRestart({ dataDir: DATA }); logBoot("route: restart-cancel ok=" + r.ok + " " + r.text); return reply({ ok: r.ok, text: r.text }); }
               return reply({
                 ok: true, version, versionDate: BUILD_DATE,
                 groups: SETTINGS_GROUPS,
