@@ -2,6 +2,24 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.1.46] - 2026-12-03
+
+### 修复:0.1.45 的勾选闸能被绕过 —— 不勾选时,AI 仍可拉起整进程重启
+- **现象**:取消勾选后,自动链确实不再自己重启了(0.1.45 修好的那部分仍成立),但使用者当天还是被重启了两次。日志证明不是自动链干的:`restart.log` 里是两条 `REQUESTED(manual-by-agent #4/#5)`,而同期 `boot.log` 是 `勾=false 需重启=false`。发起方是 AI 本身 —— 它用 WMI 直接拉起 `data\restart\restart-host.ps1`,**这条路完全不经过宿主路由**,所以 0.1.45 装在路由上的硬闸一次都没被触发(`route: restart 拒绝` 日志 0 条)。
+- **根因**:权限判断只装在了其中一条触发路径上。一个"只有某条路才查"的闸,等于没有闸。
+- **改法**(闸下沉到最靠近动作的那一层):
+  - `lib/restart.mjs` · `requestRestart()`:必须带宿主权威 sid,且该 sid 已勾选,否则直接拒绝,并往 `restart.log` 写一行 `GATE-REFUSED` 留痕;
+  - `lib/restart.mjs` · **`ensureHelper()` 模板内**:脚本自身启动即校验 `-Sid` 必须在 `auto-restart.json` 里为真,否则 `REFUSED(sid-not-armed)` + `exit 2`。**这一处是关键**——`ensureHelper` 每次排程都会无条件重写那个 `.ps1`,所以闸必须活在模板里,写在盘上的脚本会被下一次排程抹掉;
+  - `pending.json` 与两条启动路(WMI / spawn)都带上 sid,让脚本查得到该按哪条会话的勾选判定;
+  - `index.js` 两处调用(自动链、路由)改为显式传 sid。
+- **实测证据**(对**模板生成物**跑,不是对手改的脚本;临时目录,不碰真实数据):
+  - 不带 `-Sid` → `exit=2`;`-Sid` 未勾选 → `exit=2`;`-Sid` 已勾选 + 试运行 → `exit=0`(走到下一层才动作为止);
+  - 真实环境重放 AI 的老绕过路(WMI 直接拉脚本):`[2026-12-03 02:22:56] REFUSED(sid-not-armed) sid= -> blocked`,宿主主进程 pid 与启动时间均未变化;
+  - `node --check` 对 `index.js`、`lib/restart.mjs` 均通过。
+- **顺带清理**:`auto-restart.json` 里一条裸 uuid 脏键(宿主 sid 一律带 `session-` 前缀,裸名永远匹配不上任何查找,却会被"表里有没有勾"这类判据顶成永久放行)。已消失会话的键才清,**盘上仍存在的会话勾选状态一律保留**。
+- **仍未验到**:`requestRestart()` 内那层 lib 闸没有运行时证据(触发它需要真排一次重启),其正确性目前只有代码审读与语法闸背书;脚本层闸已有上述实测,是唯一实际起作用的防线。
+
+
 ## [0.1.45] - 2026-12-03
 
 ### 修复一:取消勾选「自动重启」后,它还是会自己重启

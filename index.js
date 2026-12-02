@@ -32,7 +32,7 @@ import { bootCheck } from "./lib/bootcheck.mjs";
 import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart, cancelRestart, pendingState } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.45";
+export const version = "0.1.46";
 
 // 包根派生自自身位置（零盘符字面量纪律）。修既有 ReferenceError：watchdog 启动路径读 cordis.patch.yml 用到 PKG，此前从未定义 → 看门狗自 11-16 起每次装载即静默崩。
 const PKG = path.dirname(fileURLToPath(import.meta.url));
@@ -528,7 +528,7 @@ export function apply(ctx, config = {}) {
           if (!nr.needed) return;
           if (firedSids.has(sid)) return;
           firedSids.add(sid);
-          const r = requestRestart({ dataDir: DATA, delaySec: 7 });
+          const r = requestRestart({ dataDir: DATA, delaySec: 7, sid });
           logBoot("autoRestart sid=" + sid + " ok=" + r.ok + " 改动=" + (nr.file || "?") + (r.ok ? " → 7 秒后整进程重启" : " 失败：" + r.text));
           if (r.ok && agent && typeof agent.inject === "function") {
             // 2026-12-02 修复：inject 必须传 message 对象（宿主持久化校验 inserted[] 每项须为 JSON 对象，
@@ -1018,7 +1018,7 @@ export function apply(ctx, config = {}) {
                 }
                 const dry = body.dryRun === true;
                 if (!dry && body.confirm !== true) return reply({ ok: false, text: "重启会关掉当前窗口（本会话要重新打开），需二次确认。" });
-                const r = requestRestart({ dataDir: DATA, delaySec: dry ? 6 : Number(body.delaySec) || 5, dryRun: dry });
+                const r = requestRestart({ dataDir: DATA, delaySec: dry ? 6 : Number(body.delaySec) || 5, dryRun: dry, sid: sidGate });
                 logBoot("route: restart dry=" + dry + " ok=" + r.ok + (r.exe ? " exe=" + r.exe : "") + (r.text ? " " + r.text : ""));
                 return reply({ ok: r.ok, text: r.text, exe: r.exe || "", log: restartLog({ dataDir: DATA, n: 6 }).lines });
               }
