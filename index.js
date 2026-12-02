@@ -518,6 +518,14 @@ export function apply(ctx, config = {}) {
     // （改了 index.js / lib\*.mjs 必须整进程重启才生效，Ctrl+R 不算）。勾了才动，没勾＝一个字都不做，
     // 由用户自己手动重启（用户 2026-12-01 原话：「勾上就是只要遇到需要重启的，它就自动重启，不勾上……就得你自己手动重启」）。
     let LAST_SID = "";
+    // 补勾制（2026-12-03）：刚重启完那会儿宿主还没给过 sid（LAST_SID 只在 tools/pre-execute 里更新），
+    //   这时点勾会因"没 sid"写不进去＝用户看到的「勾不上」。改成：先挂起，等宿主第一次给出权威 sid 当场自动落盘。
+    //   只挂一个方向的一次意图；仍只认宿主权威 sid，不收前端猜的 id（串号那条路保持堵死）。
+    let PENDING_ON = null; // null＝没有待办；true＝等着勾上；false＝等着取消
+    // 暗号登记位（2026-12-03 第二次修正，读数定案）：交棒工具只写这里，7 秒表改由 turn-stopping 起。
+    //   实测病根：交棒即排表时，倒计时从「我调工具」起跑（23:25:10.018 WMI ok），而本轮真结束在 23:25:17.940，
+    //   脚本到点杀进程在本地 07:25:18——与本轮结束只差约 60ms，宿主收尾记账没跑完就被杀 ⇒ 界面弹「任务已停止·未完成的工具调用结果未知」。
+    let CODEWORD = "";
     const firedSids = new Set(); // 一条对话一次进程内只排一次，防重启风暴
     // 实测宿主字段名是 session.header.id（见 @vectorize-io/hindsight-coding-agents/dist/dsh.js:19214 liveAgents.set(agent.session.header.id, …)）。
     // 之前读的 session.id 在这版宿主上不存在 → sid 恒为空串 → 整条自动重启链在第一个 return 就断了（2026-12-01 实测 bug）。
@@ -539,17 +547,29 @@ export function apply(ctx, config = {}) {
           const onNow = autoGet({ dataDir: DATA, sid }).on;
           const nr = needsRestart({ pluginRoot: HERE });
           logBoot("autoRestart 检查 sid=" + sid + " 勾=" + onNow + " 需重启=" + nr.needed + (nr.file ? " 改动=" + path.basename(nr.file) : ""));
+          // 暗号已对 ⇒ 就在这一刻（本轮真结束）才起 7 秒表。delaySec:7 一个字没改，只是换了起跑线：
+          //   这 7 秒全部落在宿主收尾之后，于是「任务已停止·未完成的工具调用结果未知」不该再出现。
+          if (CODEWORD === sid) {
+            CODEWORD = "";
+            if (!onNow || !nr.needed) { logBoot("codeword 到点但条件已不成立（勾=" + onNow + " 需重启=" + nr.needed + "），不排表"); return; }
+            const r = requestRestart({ dataDir: DATA, delaySec: 7, sid });
+            logBoot("codeword 本轮收尾→现在起表 sid=" + sid + " ok=" + r.ok + (r.ok ? " → 7 秒后整进程重启" : " 失败：" + r.text));
+            return;
+          }
           if (!onNow) return;
           if (!nr.needed) return;
+          // 2026-12-03 暗号制（用户原话「勾上后，在整个调用工作结束之后，比如说强制让AI最后说一句『自动重启』，就像对个暗号一样……不勾的话就不说这个暗号」）。
+          //   为什么不再在这里排表：turn-stopping 触发时我还没真说完——实测两次腰斩（armFire 空闲=24s / 31s 都在本轮结束之前），
+          //   而一切外部"空闲"代理信号都被读数否掉了（工具心跳写长文时会停摆；会话盘 mtime 34s 不动；LLM 反代看不到流量：cordis.patch.yml baseURL 直连 8080）。
+          //   现在：这里只提醒我该交棒了，排表交给工具 dsh_xwide_thought_chain_restart_now（工具跑起来 ⇒ pre-execute 已把 LAST_SID 更新成宿主权威 id，顺带治了"重启后没跑工具⇒无sid"）。
           if (firedSids.has(sid)) return;
           firedSids.add(sid);
-          const r = requestRestart({ dataDir: DATA, delaySec: 7, sid });
-          logBoot("autoRestart sid=" + sid + " ok=" + r.ok + " 改动=" + (nr.file || "?") + (r.ok ? " → 7 秒后整进程重启" : " 失败：" + r.text));
-          if (r.ok && agent && typeof agent.inject === "function") {
+          logBoot("autoRestart 待暗号 sid=" + sid + " 改动=" + (nr.file || "?") + " → 不自动排表，等 AI 调 dsh_xwide_thought_chain_restart_now");
+          if (agent && typeof agent.inject === "function") {
             // 2026-12-02 修复：inject 必须传 message 对象（宿主持久化校验 inserted[] 每项须为 JSON 对象，
             // 裸字符串会写坏 session.v4.jsonl.zstd 导致整个会话加载失败——实测烧掉一个会话）。
             try {
-              const txt = "【自动重启】这条对话勾了「自动重启」：检测到插件 host 代码已改（" + path.basename(nr.file) + "）还没生效，7 秒后整进程重启；界面会亮倒计时，可点「取消」中止，或等它自动关窗重开。";
+              const txt = "【自动重启·待暗号】这条对话勾了「自动重启」，检测到插件 host 代码已改（" + path.basename(nr.file) + "）还没生效。本轮活干完后请调用工具 dsh_xwide_thought_chain_restart_now 交棒（＝对暗号），它才会排 7 秒倒计时整进程重启；没调就一律不重启，界面倒计时可点「取消」中止。";
               agent.inject({ content: [{ type: "text", text: txt }], source: { kind: "user" }, role: "user", id: (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : "xwide-restart-note-" + Date.now() });
             } catch (e) {}
           }
@@ -798,6 +818,27 @@ export function apply(ctx, config = {}) {
         presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_lesson", content: String((a && a.rule) || (a && a.prune ? "裁剪到 " + a.prune + " 条" : "记经验")) }),
         presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_lesson", content: String((r && r.text) || "").slice(0, 1000) }),
       },
+      {
+        // 暗号闸（2026-12-03 用户定）：勾了＝授权，本工具被调用＝时机。活真干完我才调它，于是再也不会腰斩。
+        name: "dsh_xwide_thought_chain_restart_now",
+        description: "交棒重启宿主（暗号）。只在「本轮活已全部干完、且这条对话勾了『自动重启』」时调用一次：调用＝对暗号登记，7 秒倒计时在**本轮真正结束时**才起算（不是调用那一刻，所以不会打断输出）。没勾＝拒绝；不需要重启时不登记。绝不在活没干完时调用。",
+        parameters: { type: "object", additionalProperties: false, properties: { note: { type: "string", description: "一句话说明为什么现在可以重启（改动落在哪个文件）" } }, required: [] },
+        output: out, timeoutMs: 15000, isConcurrencySafe: () => false,
+        async execute(args) {
+          const sid = lastSid();
+          if (!sid) return { ok: false, text: "REFUSED 没有权威会话 id（宿主还没给过 sid），不排表" };
+          const onNow = autoGet({ dataDir: DATA, sid }).on;
+          if (!onNow) return { ok: false, text: "REFUSED sid=" + sid + " 这条对话没勾「自动重启」，不排表" };
+          const nr = needsRestart({ pluginRoot: HERE });
+          if (!nr.needed) return { ok: true, text: "不需要重启（host 代码没有未生效的改动），没排表" };
+          // 只登记，不在此起表——起跑线挪到本轮结束的 turn-stopping（见上面 CODEWORD 注释的实测病根）
+          CODEWORD = sid;
+          logBoot("codeword 暗号命中（登记，等本轮结束起表）sid=" + sid + " 改动=" + (nr.file || "?") + " note=" + String((args && args.note) || "").slice(0, 80));
+          return { ok: true, text: "已对暗号：本轮结束时才起 7 秒倒计时（不是现在），界面可点「取消」中止。改动=" + (nr.file || "?") };
+        },
+        presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_restart_now", content: "交棒重启宿主（暗号）" + String((a && a.note) || "") }),
+        presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_restart_now", content: String((r && r.text) || "").slice(0, 600) }),
+      },
     ];
 
     for (const d of defs) ctx.tools.register(d);
@@ -1006,6 +1047,12 @@ export function apply(ctx, config = {}) {
                 //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
                 //   host 侧 LAST_SID 才是权威，改成优先用它，前端传的只兜底。
                 const sid = lastSid(); // 2026-12-03 授权收口：只认宿主权威 sid，不收 body.sid —— 收了就等于让调用方自选「按哪个会话的勾选」判断（实测传裸 uuid 脏键能把闸顶开）
+                if (PENDING_ON !== null && sid) {
+                  const want = PENDING_ON;
+                  PENDING_ON = null;
+                  const pr = autoSet({ dataDir: DATA, sid, on: want });
+                  logBoot("route: 补勾 落盘 on=" + want + " sid=" + sid + " ok=" + pr.ok + "（点勾时宿主还没给 sid，现在补上）");
+                }
                 const a = autoGet({ dataDir: DATA, sid });
                 const nr = needsRestart({ pluginRoot: HERE });
                 return reply({ ok: true, sid, on: a.on, needed: nr.needed, file: nr.file, log: restartLog({ dataDir: DATA, n: 6 }).lines });
@@ -1025,6 +1072,14 @@ export function apply(ctx, config = {}) {
                 //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
                 //   host 侧 LAST_SID 才是权威，改成优先用它，前端传的只兜底。
                 const sid = lastSid(); // 2026-12-03 授权收口：只认宿主权威 sid，不收 body.sid —— 收了就等于让调用方自选「按哪个会话的勾选」判断（实测传裸 uuid 脏键能把闸顶开）
+                if (!sid) {
+                  // 刚重启完、一个工具都没跑 ⇒ 宿主还没给 sid。以前这里直接 ok:false ⇒ 界面看着就是「勾不上」。
+                  //   现在挂起这一次意图，等 restart-state（界面每秒在轮询）拿到权威 sid 时补落盘。
+                  //   注：勾上方向的凭据已在上一步验过并作废，补勾不再二次验凭据（意图来自已过闸的那次点击，且仍只写宿主权威 sid）。
+                  PENDING_ON = body.on === true;
+                  logBoot("route: restart-auto 暂无 sid，挂起 on=" + PENDING_ON + " → 等界面轮询 restart-state 时补勾");
+                  return reply({ ok: false, pending: true, on: PENDING_ON, text: "宿主还没给出会话 id，已挂起；我这边一跑起来就自动补勾（不用你再点）" });
+                }
                 const r = autoSet({ dataDir: DATA, sid, on: body.on === true });
                 logBoot("route: restart-auto sid=" + sid + " on=" + (body.on === true) + " ok=" + r.ok + " 前端勾选框原值=" + (body.cbState === true ? "开" : body.cbState === false ? "关" : "?"));
                 return reply({ ok: r.ok, on: body.on === true, sid, text: r.text });
@@ -1074,3 +1129,7 @@ export function apply(ctx, config = {}) {
     console.log("[" + name + "] 装载失败（不影响 DSH 启动）：" + (e && e.message));
   }
 }
+
+// 2026-12-03 暗号制验收探针（无害注释，唯一用途＝让 needsRestart 变 true，好跑通「交棒→7 秒倒计时」这条正向链）
+
+// 2026-12-03 起跑线验收探针（无害注释）
