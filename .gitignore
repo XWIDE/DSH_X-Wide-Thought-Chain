@@ -17,3 +17,5 @@ data/last-snapshot.json
 data/pending-review.json
 data/lessons-user.json
 *.retired-*
+
+data/
