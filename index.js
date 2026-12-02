@@ -32,7 +32,7 @@ import { bootCheck } from "./lib/bootcheck.mjs";
 import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart, cancelRestart, pendingState } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.44";
+export const version = "0.1.45";
 
 // 包根派生自自身位置（零盘符字面量纪律）。修既有 ReferenceError：watchdog 启动路径读 cordis.patch.yml 用到 PKG，此前从未定义 → 看门狗自 11-16 起每次装载即静默崩。
 const PKG = path.dirname(fileURLToPath(import.meta.url));
@@ -990,7 +990,7 @@ export function apply(ctx, config = {}) {
                 // 2026-12-02 病根：前端传的 sid 是从 URL/DOM 猜的（实测写成 b5fc9f8a…/session-10b3f346…），
                 //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
                 //   host 侧 LAST_SID 才是权威，改成优先用它，前端传的只兜底。
-                const sid = lastSid() || String(body.sid || "");
+                const sid = lastSid(); // 2026-12-03 授权收口：只认宿主权威 sid，不收 body.sid —— 收了就等于让调用方自选「按哪个会话的勾选」判断（实测传裸 uuid 脏键能把闸顶开）
                 const a = autoGet({ dataDir: DATA, sid });
                 const nr = needsRestart({ pluginRoot: HERE });
                 return reply({ ok: true, sid, on: a.on, needed: nr.needed, file: nr.file, log: restartLog({ dataDir: DATA, n: 6 }).lines });
@@ -999,13 +999,23 @@ export function apply(ctx, config = {}) {
                 // 2026-12-02 病根：前端传的 sid 是从 URL/DOM 猜的（实测写成 b5fc9f8a…/session-10b3f346…），
                 //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
                 //   host 侧 LAST_SID 才是权威，改成优先用它，前端传的只兜底。
-                const sid = lastSid() || String(body.sid || "");
+                const sid = lastSid(); // 2026-12-03 授权收口：只认宿主权威 sid，不收 body.sid —— 收了就等于让调用方自选「按哪个会话的勾选」判断（实测传裸 uuid 脏键能把闸顶开）
                 const r = autoSet({ dataDir: DATA, sid, on: body.on === true });
                 logBoot("route: restart-auto sid=" + sid + " on=" + (body.on === true) + " ok=" + r.ok + " 前端勾选框原值=" + (body.cbState === true ? "开" : body.cbState === false ? "关" : "?"));
                 return reply({ ok: r.ok, on: body.on === true, sid, text: r.text });
               }
               // dryRun＝只验证脱离进程能活过宿主被杀，不动任何进程；手动真重启要 confirm=true（防误点掉会话）
               if (action === "restart") {
+                // 2026-12-03 用户读数（原话）：「如果要是我没有勾的话，你也能调用它去重启，这是不对的。
+                //   如果要是我没有勾选，你是不能够被调用的。」旧写法只认 confirm===true —— 任何能 POST
+                //   这条路由的东西（包括 AI 自己发本机请求）都能拉起整进程重启，勾选形同虚设。
+                //   现在把「本会话是否勾选」当硬闸：没勾一律拒绝并留日志。试运行同样要勾（它也会拉起 PowerShell）。
+                //   人的正常操作不受影响：倒计时条上的「立即重启」只在自动链已排程时出现，而排程前提就是已勾选。
+                const sidGate = lastSid(); // 同上：闸只认宿主权威 sid，AI 传任何 sid 都无效
+                if (autoGet({ dataDir: DATA, sid: sidGate }).on !== true) {
+                  logBoot("route: restart 拒绝（该会话未勾选自动重启）sid=" + sidGate + " dry=" + (body.dryRun === true) + " confirm=" + (body.confirm === true));
+                  return reply({ ok: false, refused: "not-armed", text: "这条对话没勾「自动重启」，不允许从这里触发重启。" });
+                }
                 const dry = body.dryRun === true;
                 if (!dry && body.confirm !== true) return reply({ ok: false, text: "重启会关掉当前窗口（本会话要重新打开），需二次确认。" });
                 const r = requestRestart({ dataDir: DATA, delaySec: dry ? 6 : Number(body.delaySec) || 5, dryRun: dry });
