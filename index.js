@@ -32,7 +32,7 @@ import { bootCheck } from "./lib/bootcheck.mjs";
 import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart, cancelRestart, pendingState } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.47";
+export const version = "0.1.48";
 
 // 2026-12-03 一次性凭据（用户原话：「钉，加一次性凭据」）。病根：restart-auto 路由本身没闸,
 //   任何能 POST 它的东西都能把 on 写成 true,勾一旦为真,后面重启就全"合法"了 —— 上一版的闸
@@ -1000,7 +1000,7 @@ export function apply(ctx, config = {}) {
               }
               // 0.1.41「重启宿主」：改了 local-plugins 的 host 代码必须整进程重启（Ctrl+R 不重载插件模块）。
               // 勾选＝按会话记，落盘（用户原话：「只针对当前对话…下回重启当前对话，勾上了就是勾上了，没勾就是没勾」）
-              // → 存 data\restart\auto-restart.json，键＝sessionId；新会话没记录＝不勾。
+              // → 真源＝restart.mjs 的进程内存 Map；auto-restart.json 只是影子/审计，闸门不读它（A，2026-12-03）。
               if (action === "restart-state") {
                 // 2026-12-02 病根：前端传的 sid 是从 URL/DOM 猜的（实测写成 b5fc9f8a…/session-10b3f346…），
                 //   而 turn-stopping 检查用的是宿主真 id（session-2a18c327…）→ 两边不同键，勾选永远 false。
