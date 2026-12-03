@@ -113,6 +113,7 @@ function logBoot(msg) {
 
 // ── 微调设置：每项带说明＋分类（group）＋滑条区间（min/max），界面按分类分块渲染 ──────────────
 export const SETTINGS_GROUPS = [
+  { id: "ui", zh: "界面显示调节", desc: "不想看见的东西在这里关。关掉＝那条功能真停用（不是只藏起来留个看不见的开关）。改完需完全退出 DSH 再打开才见效。" },
   { id: "chain", zh: "① 思考链本体", desc: "六步链跑哪几步、每步报几条、几次失败算卡住" },
   { id: "selfcheck", zh: "② 开机自检·看守", desc: "升级/改名/换机后的路径漂移与缺件检查" },
   { id: "prompt", zh: "③ 注入与开销", desc: "每轮往 systemPrompt 注入多少字——本插件的开销都在这" },
@@ -136,6 +137,8 @@ export const SETTINGS_SCHEMA = [
   { key: "selfcheck.syncPairs", type: "string", group: "selfcheck", def: "", desc: "C8 改动↔装载对账的目录对：格式「源码目录=>装载目录」分号分隔，支持 %USERPROFILE% 占位符。留空＝默认对「工作区 default-workspace => 本 profile 的 local-plugins」。治的病例：源码改了、装载拷贝还是旧的，我说『改好了』你重启没用。" },
   { key: "selfcheck.loadSmokeHours", type: "number", group: "selfcheck", min: 0, max: 336, def: 24, desc: "C9 缺件预检窗口：最近 N 小时动过的插件，逐条查 index.js 相对引用的文件在不在盘上（防 npm 包缺件装载即崩，病例 flip.js）。0＝关闭。" },
   { key: "selfcheck.webUrlFile", type: "string", group: "selfcheck", def: "", desc: "C10 GUI 无头验证通道：启动器把 stdout 重定向到的日志文件（例：你的启动 .bat 里加一行 \"启动器.bat > 日志路径 2>&1\"，这里填那个日志路径），支持 %USERPROFILE% 占位符。自检从里面找带 ?token= 的 GUI 地址——有＝我（AI）能自己开浏览器过设置页做 DOM 验收；没有就报怎么补。留空＝不检查。病例：GUI 每次启动随机铸 token 只打 stdout 不落盘，无头浏览器 401 进不去，界面验收只能靠你截图。" },
+  { key: "ui.autoRestartToggle", type: "boolean", group: "ui", def: true, desc: "聊天输入条上那颗「自动重启」勾选框。显示时：勾上＝本轮结束插件自己重启（7 秒倒计时可取消）；关掉＝这颗框不再显示，同时整条链停用——turn-stopping 不排表、交棒工具 dsh_xwide_thought_chain_restart_now 也会拒绝。默认显示。" },
+  { key: "ui.summarizeButton", type: "boolean", group: "ui", def: true, desc: "聊天输入条上那颗「立即总结」按钮。关掉＝这颗不再显示（功能没删：设置页那颗按钮、以及在聊天里打「开始总结」照样能用）。默认显示。" },
   { key: "prompt.enabled", type: "boolean", group: "prompt", def: true, desc: "是否向 systemPrompt 注入这条链的一句话提醒。关掉后只剩工具。" },
   { key: "prompt.order", type: "number", group: "prompt", min: 0, max: 999, def: 138, desc: "systemPrompt 段落顺序（越小越靠前）。" },
   { key: "prompt.maxChars", type: "number", group: "prompt", min: 100, max: 1500, def: 700, desc: "注入文本最长字符数（每轮一次）。作者机器实测：700→420 字每轮约省 1.7 秒等量 prefill（冷读 112.8 tok/s）；前缀缓存命中约 90%，所以「稳定」比「短」更省。" },
@@ -526,6 +529,7 @@ export function apply(ctx, config = {}) {
     //   实测病根：交棒即排表时，倒计时从「我调工具」起跑（23:25:10.018 WMI ok），而本轮真结束在 23:25:17.940，
     //   脚本到点杀进程在本地 07:25:18——与本轮结束只差约 60ms，宿主收尾记账没跑完就被杀 ⇒ 界面弹「任务已停止·未完成的工具调用结果未知」。
     let CODEWORD = "";
+    const OFF_LOGGED = new Set(); // 停用状态每会话只记一条日志，不刷屏
     const firedSids = new Set(); // 一条对话一次进程内只排一次，防重启风暴
     // 实测宿主字段名是 session.header.id（见 @vectorize-io/hindsight-coding-agents/dist/dsh.js:19214 liveAgents.set(agent.session.header.id, …)）。
     // 之前读的 session.id 在这版宿主上不存在 → sid 恒为空串 → 整条自动重启链在第一个 return 就断了（2026-12-01 实测 bug）。
@@ -541,6 +545,13 @@ export function apply(ctx, config = {}) {
       ctx.on("tools/pre-execute", (exec, next) => { const s = sidFromAgent(exec && exec.agent); if (s) LAST_SID = s; return next(); });
       ctx.on("agent/turn-stopping", (payload) => {
         try {
+          // ⑫ 显隐总闸（用户 2026-12-03 原话：「这个的显示做一个开关，在设置里面，如果人家不用，就可以给它关了」）
+          //   关掉＝整条自动重启链停用（不排表、交棒也拒绝），不是只藏起勾选框留一个看不见的勾。
+          if (loadSettings()["ui.autoRestartToggle"] === false) {
+            const s0 = sidFromAgent(payload && payload.agent);
+            if (s0 && !OFF_LOGGED.has(s0)) { OFF_LOGGED.add(s0); logBoot("autoRestart 停用（设置 ui.autoRestartToggle=false）sid=" + s0); }
+            return;
+          }
           const agent = payload && payload.agent;
           const sid = sidFromAgent(agent);
           if (sid) LAST_SID = sid; else { logBoot("autoRestart 跳过：宿主没给 sid（payload 键=" + Object.keys(payload || {}).join(",") + "）"); return; }
@@ -828,6 +839,7 @@ export function apply(ctx, config = {}) {
           const sid = lastSid();
           if (!sid) return { ok: false, text: "REFUSED 没有权威会话 id（宿主还没给过 sid），不排表" };
           const onNow = autoGet({ dataDir: DATA, sid }).on;
+          if (loadSettings()["ui.autoRestartToggle"] === false) { logBoot("codeword 拒绝（设置里已关掉自动重启）sid=" + sid); return { ok: false, refused: "ui-off", text: "REFUSED 设置里已关掉「自动重启」（⑫ 界面显隐），这条链停用" }; }
           if (!onNow) return { ok: false, text: "REFUSED sid=" + sid + " 这条对话没勾「自动重启」，不排表" };
           const nr = needsRestart({ pluginRoot: HERE });
           if (!nr.needed) return { ok: true, text: "不需要重启（host 代码没有未生效的改动），没排表" };
@@ -1104,7 +1116,8 @@ export function apply(ctx, config = {}) {
               }
               if (action === "restart-log") return reply({ ok: true, lines: restartLog({ dataDir: DATA, n: 12 }).lines, file: restartLog({ dataDir: DATA, n: 1 }).file, exe: hostExe() });
               // 2026-12-02 倒计时功能：界面轮询排程状态（还剩几秒），以及点「取消」终止排程。
-              if (action === "restart-pending") return reply(Object.assign({ ok: true }, pendingState({ dataDir: DATA })));
+              if (action === "restart-pending") return reply(Object.assign({ ok: true, show: loadSettings()["ui.autoRestartToggle"] !== false, showSum: loadSettings()["ui.summarizeButton"] !== false }, pendingState({ dataDir: DATA })));
+              if (action === "dom-probe") { const txt = String((body && body.text) || "").slice(0, 400); logBoot("dom-probe 设置页实到组标题[" + txt.length + "]: " + txt); return reply({ ok: true }); }
               if (action === "restart-cancel") { const r = cancelRestart({ dataDir: DATA }); logBoot("route: restart-cancel ok=" + r.ok + " " + r.text); return reply({ ok: r.ok, text: r.text }); }
               return reply({
                 ok: true, version, versionDate: BUILD_DATE,
