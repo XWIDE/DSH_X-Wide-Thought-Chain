@@ -1,6 +1,6 @@
 ![X-WIDE · I BELIEVE](./assets/xwide.png)
 
-# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.44
+# DSH-X-Wide-Thought-Chain · `dsh-xwide-thought-chain` v0.1.48
 
 > 把一条排障/交付的**思考链**装进 DeepSeek Harness，外加一个**零依赖开机自检**：DSH 升级、安装目录改名、插件丢失时，不再靠人肉从头摸形状。
 
@@ -11,9 +11,21 @@
 
 ---
 
-## 本版本更新了什么（v0.1.38 → v0.1.44）
+## 本版本更新了什么（v0.1.45 → v0.1.48）
 
-逐版明细见 [CHANGELOG.md](./CHANGELOG.md)，这一段是首页速览：
+逐版明细见 [CHANGELOG.md](./CHANGELOG.md)，这一段是首页速览。这一轮的主题只有一个:**「自动重启」这个勾选，从"我自觉"变成"我不能"**。
+
+- **取消勾选真的生效了（v0.1.45）**:旧实现前端只在 checkbox 的 `change` 事件里发写入、发完还把勾选框 `disabled` 锁 2.6 秒——锁会静默吞掉紧接着的点击,`change` 在部分点击路径上又不触发,于是**界面看着勾没了、宿主一次都没收到**。现在点整块标签即在捕获阶段发请求,去掉锁(只留 900 ms 防连点),写入失败当场回滚勾选状态并明写「没记下:…」,不再假装成功。
+- **绕过口全部堵死（v0.1.45 / v0.1.46）**:①`restart` 路由旧写法只认 `confirm===true`,任何能 POST 本机的人都拉得起重启——现改为「本会话是否勾选」硬闸,没勾一律拒绝并留日志;②`sid` 曾写成 `lastSid() || body.sid`,等于让调用方自选按哪个会话判定,传一条裸 uuid 脏键就能顶开——现两处只认宿主权威 sid;**AI 传任何 sid 都无效**;③复查发现 AI 可以**不走路由**、直接用 WMI 拉起 `data\restart\restart-host.ps1`(同期 `boot.log` 是 `勾=false`,而 `restart.log` 里两条 `REQUESTED(manual-by-agent)`)——所以闸**下沉到最靠近动作的那一层**:`requestRestart()` 必须带已勾选的宿主 sid,且 `ensureHelper()` 的**脚本模板内部**启动即自检 `-Sid` 是否为真,否则 `REFUSED(sid-not-armed)` + `exit 2`(写在盘上的脚本会被下次排程无条件重写,所以闸必须活在模板里)。真实环境重放老绕过路:主进程 pid 与启动时间均未变化。
+- **造勾也加了凭据（v0.1.47）**:每次开机随机生成 `ARM_TOKEN`,`restart-auto` 且 `on=true` 必须带当前 token,缺或错即拒并留痕,**用过立刻换新**;取消勾选**永远不需要凭据**(那个方向是变安全)。边界如实写明:这是防"不经界面的程序化造勾",不是密码学身份认证。
+- **真源从盘上文件改成宿主进程内存（v0.1.48）**:`const ARM = new Map()` 成为唯一真源,`autoGet` 只读内存(回 `src:"memory"`),盘上那份降级为**影子/审计**;**开机不从盘自动授权**——因为实测本 AI 对 `auto-restart.json` 有写权限(同内容覆盖成功、sha 由 `D62E00B34DF3` 变为 `821FCDA415CB`),"不勾"在旧实现里只是"我没这么干"而不是"我不能"。**代价如实:整进程重启后需要重新勾一次。**判定器 6/6 PASS,含 C3「抹掉盘文件内存仍认」与 C4「盘上伪造一条勾 → 该会话仍判未勾」。
+- **输入条两颗按钮各自可关（v0.1.48)**:新增 `ui.autoRestartToggle` / `ui.summarizeButton`,默认都开。「自动重启」关掉＝**整条链真停用**(不排表、交棒工具直接以 `refused:"ui-off"` 回绝)——隐藏却仍在生效＝隐形授权;「立即总结」关掉＝只拆这颗按钮(功能没删:设置页那颗、聊天里打「开始总结」照用)。显隐标志搭现有每秒一次的 `restart-pending` 轮询下发,**没有新增任何请求**。
+- **设置页分类导航 + 色彩突显（v0.1.48)**:顶部吸顶分类条 `全部 / 界面显示 / 思考链 / 自检看守 / 规则库 / 守卫检查`,点一类只看那一类(纯 CSS 过滤,不动数据与顺序);「界面显示调节」组加品牌蓝左边条 + 蓝色渐淡底 + 标题着色。
+- **根因修 · 设置页整组渲染成空壳（v0.1.48)**:宿主 LocaleRuntime 对同一 namespace 重复注册 `zh` 会抛错,而这行下面紧跟着两颗按钮的挂载与 `slots.inject("settings.section")` —— 抛一次下游全没。`boot.log` 实测该错 **121 次**。现改 try/catch 幂等包裹:`already has` 静默跳过,其它错误照旧写回宿主日志。
+- **新增取证通道 `dom-probe`（v0.1.48)**:客户端每 4s 读设置页**实到**的组标题与分类条,只在变化时上报,后端落 `data\boot.log`——显示类交付从此不靠要截图。
+- 判定器读数:`_judge_uioff.mjs` **PASS 19/19**、回归 `_judge_codeword.mjs` **PASS 15/15**(`delaySec: 7` 原样未动)、开机自检 selfcheck **PASS 10/10**。
+
+### 更早的首页速览（v0.1.38 – v0.1.44）
 
 - **「自动重启」勾选（v0.1.41）**：聊天输入条上、「立即总结」左边多一个勾选框。改了插件 host 侧代码（`index.js` / `lib\*.mjs`）必须整进程重启才生效（`Ctrl+R` 不算）。**勾上**＝本轮结束时若发现改动比本进程启动时刻还新，就自己关本体再拉起（对话里先注入一句提醒）；**不勾（默认）**＝插件一个字都不做，人自己手动重启。**状态按会话记**：这条对话勾过就还是勾着（落盘 `data\restart\auto-restart.json`，键＝会话 id），新开对话默认不勾。内核 `lib\restart.mjs` 随插件分发——宿主 exe 现场认（可用 `DSH_HOST_EXE` 覆盖）、认到 `electron.exe`/`node.exe` 这类通用名直接拒绝（防误杀别的 Electron 应用）、PowerShell 部分当场生成到插件自己的 `data\restart\`、非 Windows 返回 unsupported。判定日志 `data\restart\restart.log`：`REQUESTED` → `start` → `OK new_main_pid=<pid>` / `FAIL …` / `SPAWN-FAIL …`。鼠标停在勾选框上有**自绘悬浮说明**（一停就出，文案跟着勾没勾变），两边都写明「只对当前这条对话有效」。**v0.1.42 修掉了它不触发的 bug**：0.1.41 取会话 id 用的是 `agent.session.id`，这版宿主上不存在（真字段 `agent.session.header.id`），sid 恒为空串导致整条链在第一个 return 就断；现在逐级兜底并打了无条件诊断日志，`boot.log` 里能看到 `autoRestart 检查 sid=session-… 勾=… 需重启=…`。**v0.1.43 修掉了它不真重启的 bug**：认宿主改成扫活进程拿真身（不再把随包 `node.exe` 当宿主而自我拒绝），拉起方式改走 **WMI 建进程**（父进程是系统服务，脱离宿主进程树；本机实测 node detached spawn 的 PowerShell 根本不落地，而 schtasks 被拒、cmd 包装不执行），「取消」也改成杀真正在倒计时的那个 pid。端到端读数见 [CHANGELOG.md](./CHANGELOG.md) 的 0.1.43 段。
 
@@ -255,4 +267,4 @@ DSH 作为 Electron 主进程启动时，如果 stdout/stderr 没被收进文件
 
 ---
 
-原创设计：XWIDE · MIT · v0.1.14
+原创设计：XWIDE · MIT · v0.1.48
