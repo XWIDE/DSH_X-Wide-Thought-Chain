@@ -32,7 +32,7 @@ import { bootCheck } from "./lib/bootcheck.mjs";
 import { requestRestart, restartLog, hostExe, autoGet, autoSet, needsRestart, cancelRestart, pendingState } from "./lib/restart.mjs"; // 0.1.41：界面上点一下就重启宿主（改了插件代码必须整进程重启才生效）
 
 export const name = "dsh-xwide-thought-chain";
-export const version = "0.1.48";
+export const version = "0.1.49";
 
 // 2026-12-03 一次性凭据（用户原话：「钉，加一次性凭据」）。病根：restart-auto 路由本身没闸,
 //   任何能 POST 它的东西都能把 on 写成 true,勾一旦为真,后面重启就全"合法"了 —— 上一版的闸

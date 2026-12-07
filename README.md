@@ -343,4 +343,4 @@ DSH 作为 Electron 主进程启动时，如果 stdout/stderr 没被收进文件
 
 ---
 
-原创设计：XWIDE · MIT · v0.1.48
+原创设计：XWIDE · MIT · v0.1.49
