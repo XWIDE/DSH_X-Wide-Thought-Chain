@@ -19,7 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { rulesStatus, rulesSnapshot, rulesMarkGood, rulesPublishPublic, rulesRestore, goodList, DEFAULT_FILES, DEFAULT_DIRS, DEFAULT_PUBLIC_FILES, DEFAULT_PUBLIC_DIRS } from "./lib/rules-git.mjs";
+import { rulesStatus, rulesSnapshot, rulesMarkGood, rulesPublishPublic, rulesRestore, rulesPullPublic, goodList, DEFAULT_FILES, DEFAULT_DIRS, DEFAULT_PUBLIC_FILES, DEFAULT_PUBLIC_DIRS } from "./lib/rules-git.mjs";
 import { createWatchdog, readActiveModel } from "./lib/watchdog.mjs";
 import { safeWrite, validateConfig, patrol, inspect } from "./lib/configguard.mjs";
 import { createVisionWarmer } from "./lib/visionwarm.mjs";
@@ -137,7 +137,9 @@ export const SETTINGS_SCHEMA = [
   { key: "selfcheck.syncPairs", type: "string", group: "selfcheck", def: "", desc: "C8 改动↔装载对账的目录对：格式「源码目录=>装载目录」分号分隔，支持 %USERPROFILE% 占位符。留空＝默认对「工作区 default-workspace => 本 profile 的 local-plugins」。治的病例：源码改了、装载拷贝还是旧的，我说『改好了』你重启没用。" },
   { key: "selfcheck.loadSmokeHours", type: "number", group: "selfcheck", min: 0, max: 336, def: 24, desc: "C9 缺件预检窗口：最近 N 小时动过的插件，逐条查 index.js 相对引用的文件在不在盘上（防 npm 包缺件装载即崩，病例 flip.js）。0＝关闭。" },
   { key: "selfcheck.webUrlFile", type: "string", group: "selfcheck", def: "", desc: "C10 GUI 无头验证通道：启动器把 stdout 重定向到的日志文件（例：你的启动 .bat 里加一行 \"启动器.bat > 日志路径 2>&1\"，这里填那个日志路径），支持 %USERPROFILE% 占位符。自检从里面找带 ?token= 的 GUI 地址——有＝我（AI）能自己开浏览器过设置页做 DOM 验收；没有就报怎么补。留空＝不检查。病例：GUI 每次启动随机铸 token 只打 stdout 不落盘，无头浏览器 401 进不去，界面验收只能靠你截图。" },
-  { key: "ui.autoRestartToggle", type: "boolean", group: "ui", def: true, desc: "聊天输入条上那颗「自动重启」勾选框。显示时：勾上＝本轮结束插件自己重启（7 秒倒计时可取消）；关掉＝这颗框不再显示，同时整条链停用——turn-stopping 不排表、交棒工具 dsh_xwide_thought_chain_restart_now 也会拒绝。默认显示。" },
+  { key: "ui.restartDelaySec", label: "重启倒数记时", type: "number", group: "ui", min: 5, max: 600, def: 30, desc: "交棒后界面那条倒计时条走多少秒（5–600，默认 30）。这段时间是给宿主把本轮收尾记账跑完的缓冲——调太小＝可能又杀在记账中途（弹「任务已停止·未完成的工具调用结果未知」），调太大＝等得久。改完需完全退出 DSH 再打开才生效。" },
+  { key: "ui.delayBoxOnChat", type: "boolean", group: "ui", def: true, desc: "聊天输入条上那颗「倒计时 N 秒」小框（就在「自动重启」左边，能直接敲秒数）。关掉＝这颗不再显示；秒数本身照旧生效——交棒后那条倒计时还是按上面「重启倒数记时」的秒数走，只是不能在聊天条上直接改了。默认显示。" },
+  { key: "ui.autoRestartToggle", type: "boolean", group: "ui", def: true, desc: "聊天输入条上那颗「自动重启」勾选框。显示时：勾上＝本轮结束插件自己重启（倒计时秒数＝上面「重启倒数记时」，默认 30 秒，可取消）；关掉＝这颗框不再显示，同时整条链停用——turn-stopping 不排表、交棒工具 dsh_xwide_thought_chain_restart_now 也会拒绝。默认显示。" },
   { key: "ui.summarizeButton", type: "boolean", group: "ui", def: true, desc: "聊天输入条上那颗「立即总结」按钮。关掉＝这颗不再显示（功能没删：设置页那颗按钮、以及在聊天里打「开始总结」照样能用）。默认显示。" },
   { key: "prompt.enabled", type: "boolean", group: "prompt", def: true, desc: "是否向 systemPrompt 注入这条链的一句话提醒。关掉后只剩工具。" },
   { key: "prompt.order", type: "number", group: "prompt", min: 0, max: 999, def: 138, desc: "systemPrompt 段落顺序（越小越靠前）。" },
@@ -528,6 +530,12 @@ export function apply(ctx, config = {}) {
     // 暗号登记位（2026-12-03 第二次修正，读数定案）：交棒工具只写这里，7 秒表改由 turn-stopping 起。
     //   实测病根：交棒即排表时，倒计时从「我调工具」起跑（23:25:10.018 WMI ok），而本轮真结束在 23:25:17.940，
     //   脚本到点杀进程在本地 07:25:18——与本轮结束只差约 60ms，宿主收尾记账没跑完就被杀 ⇒ 界面弹「任务已停止·未完成的工具调用结果未知」。
+    // 「重启倒数记时」秒数（2026-12-03 用户原话「做到设置里，一个『重启倒数记时』默认30秒」）：
+    //   原来写死 7 秒（判据随需求改，第 1 次），现读设置项 ui.restartDelaySec，默认 30，夹到 5–600。
+    const RESTART_DELAY = () => {
+      const v = Number(loadSettings()["ui.restartDelaySec"]);
+      return Number.isFinite(v) ? Math.max(5, Math.min(600, Math.round(v))) : 30;
+    };
     let CODEWORD = "";
     const OFF_LOGGED = new Set(); // 停用状态每会话只记一条日志，不刷屏
     const firedSids = new Set(); // 一条对话一次进程内只排一次，防重启风暴
@@ -558,13 +566,16 @@ export function apply(ctx, config = {}) {
           const onNow = autoGet({ dataDir: DATA, sid }).on;
           const nr = needsRestart({ pluginRoot: HERE });
           logBoot("autoRestart 检查 sid=" + sid + " 勾=" + onNow + " 需重启=" + nr.needed + (nr.file ? " 改动=" + path.basename(nr.file) : ""));
-          // 暗号已对 ⇒ 就在这一刻（本轮真结束）才起 7 秒表。delaySec:7 一个字没改，只是换了起跑线：
-          //   这 7 秒全部落在宿主收尾之后，于是「任务已停止·未完成的工具调用结果未知」不该再出现。
+          // 暗号已对 ⇒ 就在这一刻（本轮真结束）才起表。起跑线仍是本轮结束；秒数已从写死 7 改成
+          //   设置项 ui.restartDelaySec「重启倒数记时」（默认 30，判据随需求改，第 1 次：用户原话
+          //   「把那个关机倒数记时，做到设置里，一个『重启倒数记时』默认30秒」）。
+          //   这 N 秒全部落在宿主收尾之后，于是「任务已停止·未完成的工具调用结果未知」不该再出现。
           if (CODEWORD === sid) {
             CODEWORD = "";
             if (!onNow || !nr.needed) { logBoot("codeword 到点但条件已不成立（勾=" + onNow + " 需重启=" + nr.needed + "），不排表"); return; }
-            const r = requestRestart({ dataDir: DATA, delaySec: 7, sid });
-            logBoot("codeword 本轮收尾→现在起表 sid=" + sid + " ok=" + r.ok + (r.ok ? " → 7 秒后整进程重启" : " 失败：" + r.text));
+            const dSec = RESTART_DELAY();
+            const r = requestRestart({ dataDir: DATA, delaySec: dSec, sid });
+            logBoot("codeword 本轮收尾→现在起表 sid=" + sid + " ok=" + r.ok + (r.ok ? " → " + dSec + " 秒后整进程重启" : " 失败：" + r.text));
             return;
           }
           if (!onNow) return;
@@ -629,7 +640,7 @@ export function apply(ctx, config = {}) {
       },
       {
         name: "dsh_xwide_thought_chain_rules",
-        description: "规则库网上备份与发布（只有显式调用才跑 git，没有任何自动同步）。op=status 看工作区与上次快照差哪些行；snapshot=备份进私有仓（可传 note）；good=勾「我认为这是好状态」；publish=把方法白名单发公开仓（必须先 good，脱敏扫描零命中，且 confirm=true，否则拒绝）；restore=从私有仓拿回来（逐文件 .bak-时间戳＋sha256 校验，confirm=true）；list-good=列出已勾的好状态。",
+        description: "规则库网上备份与发布（只有显式调用才跑 git，没有任何自动同步）。op=status 看工作区与上次快照差哪些行；snapshot=备份进私有仓（可传 note）；good=勾「我认为这是好状态」；publish=把方法白名单发公开仓（必须先 good，脱敏扫描零命中，且 confirm=true，否则拒绝）；restore=从私有仓拿回来（逐文件 .bak-时间戳＋sha256 校验，confirm=true）；pull-public=从公开库下载别人发布的那份方法到工作区（同样逐文件 .bak＋sha256 校验，需先填 rules.publicRepo，confirm=true）；list-good=列出已勾的好状态。",
         parameters: { type: "object", additionalProperties: false, properties: { op: { type: "string", description: "status|snapshot|good|publish|restore|list-good" }, note: { type: "string", description: "备注（snapshot/good 用）" }, tag: { type: "string", description: "restore：快照 tag；publish：要发的 good id" }, confirm: { type: "boolean", description: "publish/restore 必须 true 才动手" } }, required: ["op"] },
         output: out, timeoutMs: 300000, isConcurrencySafe: () => false,
         async execute(args) {
@@ -642,6 +653,7 @@ export function apply(ctx, config = {}) {
           if (op === "list-good") { const g = goodList(cfg); return { ok: true, text: g.length ? g.map(x => x.id + " @ " + x.markedAt + (x.note ? " — " + x.note : "")).join("\n") : "还没勾过任何快照（勾了才允许发公开库）。" }; }
           if (op === "publish") { if (!a.confirm) return { ok: false, text: "发公开库＝往公网写东西，必须 confirm=true。先跑 op=status 看清要发什么；公开白名单见 rules.publicFiles。" }; const r = rulesPublishPublic(cfg, a.tag); return { ok: r.ok, text: r.text }; }
           if (op === "restore") { if (!a.confirm) return { ok: false, text: "恢复会写你工作区的规则文件（每个原件先 .bak-时间戳，sha256 全对才写）。先看 op=status，再 confirm=true。" }; const r = rulesRestore(cfg, a.tag); return { ok: r.ok, text: r.text }; }
+          if (op === "pull-public") { if (!a.confirm) return { ok: false, text: "从公开库下载＝把别人发布的那份方法写进你工作区（每个原件先 .bak-时间戳，公开库内 sha256 全对才写）。先确认 rules.publicRepo 填对了，再 confirm=true。" }; const r = rulesPullPublic(cfg); return { ok: r.ok, text: r.text }; }
           return { ok: false, text: "不认识的 op：" + op + "（status|snapshot|good|publish|restore|list-good）" };
         },
         presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_rules", content: String((a && a.op) || "status") }),
@@ -832,7 +844,7 @@ export function apply(ctx, config = {}) {
       {
         // 暗号闸（2026-12-03 用户定）：勾了＝授权，本工具被调用＝时机。活真干完我才调它，于是再也不会腰斩。
         name: "dsh_xwide_thought_chain_restart_now",
-        description: "交棒重启宿主（暗号）。只在「本轮活已全部干完、且这条对话勾了『自动重启』」时调用一次：调用＝对暗号登记，7 秒倒计时在**本轮真正结束时**才起算（不是调用那一刻，所以不会打断输出）。没勾＝拒绝；不需要重启时不登记。绝不在活没干完时调用。",
+        description: "交棒重启宿主（暗号）。只在「本轮活已全部干完、且这条对话勾了『自动重启』」时调用一次：调用＝对暗号登记，倒计时（秒数＝设置项 ui.restartDelaySec「重启倒数记时」，默认 30 秒）在**本轮真正结束时**才起算（不是调用那一刻，所以不会打断输出）。没勾＝拒绝；不需要重启时不登记。绝不在活没干完时调用。",
         parameters: { type: "object", additionalProperties: false, properties: { note: { type: "string", description: "一句话说明为什么现在可以重启（改动落在哪个文件）" } }, required: [] },
         output: out, timeoutMs: 15000, isConcurrencySafe: () => false,
         async execute(args) {
@@ -846,7 +858,7 @@ export function apply(ctx, config = {}) {
           // 只登记，不在此起表——起跑线挪到本轮结束的 turn-stopping（见上面 CODEWORD 注释的实测病根）
           CODEWORD = sid;
           logBoot("codeword 暗号命中（登记，等本轮结束起表）sid=" + sid + " 改动=" + (nr.file || "?") + " note=" + String((args && args.note) || "").slice(0, 80));
-          return { ok: true, text: "已对暗号：本轮结束时才起 7 秒倒计时（不是现在），界面可点「取消」中止。改动=" + (nr.file || "?") };
+          return { ok: true, text: "已对暗号：本轮结束时才起 " + RESTART_DELAY() + " 秒倒计时（秒数＝设置项 ui.restartDelaySec，默认 30；不是现在起算），界面可点「取消」中止。改动=" + (nr.file || "?") };
         },
         presentCall: (a) => ({ card: "generic", title: "dsh_xwide_thought_chain_restart_now", content: "交棒重启宿主（暗号）" + String((a && a.note) || "") }),
         presentResult: (_a, r) => ({ card: "generic", title: "dsh_xwide_thought_chain_restart_now", content: String((r && r.text) || "").slice(0, 600) }),
@@ -974,7 +986,9 @@ export function apply(ctx, config = {}) {
           const settings = sctx && sctx.settings;
           if (typeof (settings && settings.register) !== "function") { logBoot("host: 无 settings.register 服务，跳过命名空间注册"); console.log("[" + name + "] 本机宿主无 settings.register，跳过界面设置"); return; }
           const props = {}, base = {};
-          for (const m of SETTINGS_SCHEMA) { props[m.key] = { type: m.type, default: m.def, title: m.key, description: m.desc }; base[m.key] = S[m.key]; }
+          // 标题优先用中文 label（2026-12-03 用户原话「一个『重启倒数记时』默认30秒」：他要的是看得懂的名字，
+          //   不是键名）；没写 label 的项照旧显示键名，并在括号里带上键名便于对账。
+          for (const m of SETTINGS_SCHEMA) { props[m.key] = { type: m.type, default: m.def, title: m.label ? m.label + "（" + m.key + "）" : m.key, description: m.desc }; base[m.key] = S[m.key]; }
           try {
             settings.register("xwide-thought-chain", { type: "object", additionalProperties: false, title: "X-Wide 思考链 v" + version, properties: props }, { base });
             logBoot("host: settings.register OK（命名空间 xwide-thought-chain，" + Object.keys(props).length + " 项）");
@@ -1019,6 +1033,7 @@ export function apply(ctx, config = {}) {
                 else if (op === "good") r = rulesMarkGood(cfgR, body.note);
                 else if (op === "publish") r = body.confirm === true ? rulesPublishPublic(cfgR, body.tag) : { ok: false, text: "发公开库需要 confirm=true：界面上先勾「我认为这是好状态」再点发布。" };
                 else if (op === "restore") r = body.confirm === true ? rulesRestore(cfgR, body.tag) : { ok: false, text: "恢复会写你工作区的规则文件（原件先 .bak），需二次确认。" };
+                else if (op === "pull-public") r = body.confirm === true ? rulesPullPublic(cfgR) : { ok: false, text: "从公开库下载会写你工作区的方法文件（原件先 .bak，sha256 全对才写），需二次确认。" };
                 else { const st0 = rulesStatus(cfgR); r = { ok: st0.ok, text: st0.lines.join("\n") }; }
                 logBoot("route: rules op=" + op + " ok=" + r.ok);
                 return reply({ ok: r.ok, text: r.text, rulesState: rulesStateOf(cfgR), cur: loadSettings(config) });
@@ -1116,7 +1131,7 @@ export function apply(ctx, config = {}) {
               }
               if (action === "restart-log") return reply({ ok: true, lines: restartLog({ dataDir: DATA, n: 12 }).lines, file: restartLog({ dataDir: DATA, n: 1 }).file, exe: hostExe() });
               // 2026-12-02 倒计时功能：界面轮询排程状态（还剩几秒），以及点「取消」终止排程。
-              if (action === "restart-pending") return reply(Object.assign({ ok: true, show: loadSettings()["ui.autoRestartToggle"] !== false, showSum: loadSettings()["ui.summarizeButton"] !== false }, pendingState({ dataDir: DATA })));
+              if (action === "restart-pending") return reply(Object.assign({ ok: true, show: loadSettings()["ui.autoRestartToggle"] !== false, showSum: loadSettings()["ui.summarizeButton"] !== false, showDbox: loadSettings()["ui.delayBoxOnChat"] !== false }, pendingState({ dataDir: DATA })));
               if (action === "dom-probe") { const txt = String((body && body.text) || "").slice(0, 400); logBoot("dom-probe 设置页实到组标题[" + txt.length + "]: " + txt); return reply({ ok: true }); }
               if (action === "restart-cancel") { const r = cancelRestart({ dataDir: DATA }); logBoot("route: restart-cancel ok=" + r.ok + " " + r.text); return reply({ ok: r.ok, text: r.text }); }
               return reply({
