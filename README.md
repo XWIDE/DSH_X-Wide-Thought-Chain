@@ -4,7 +4,7 @@
 
 > 把一条排障/交付的**思考链**装进 DeepSeek Harness，外加一个**零依赖开机自检**：DSH 升级、安装目录改名、插件丢失时，不再靠人肉从头摸形状。
 
-- 原创设计 & 维护：**XWIDE** — <https://github.com/XWIDE/DSH_X-Wide-Thought-Chain>
+- 原创设计 & 维护：**X-WIDE** — <https://github.com/XWIDE/DSH_X-Wide-Thought-Chain>
 - 许可：**MITNC-1.0**（MIT + NO CLAUDE，见 [LICENSE](./LICENSE)）· 变更历史见 [CHANGELOG.md](./CHANGELOG.md)
 - **运行时零依赖**：`package.json` 无任何 `dependencies`——宿主侧只用 node 内置模块（`node:fs` / `node:path` / `node:url`），设置页只用浏览器 `fetch` ＋宿主提供的 React（`require("react")`）。**不需要装本仓库以外的任何插件，也不依赖本机那些守卫/记忆插件**；本地模型与云模型同用。
 - **依赖边界（发布时说明清楚）**：本插件只读写**自己目录内**的文件（`data\settings.json`、`data\backups\`、`data\journal.jsonl`、`data\presets.json`、`data\boot.log`、`data\restart\`（自动重启的生成脚本与判定日志）。设置页里的「速度体检」「说明书」是**只读**面板：会读 profile 的 `cordis.patch.yml` 与工作区规则文件的**存在性与行内容**来报路径，绝不写它们；跨插件（守卫、记忆按需注入、hindsight、weknora）本版**不读写、不联动**。设置页要重启 DSH 才装载（web 侧在启动时组包）。
@@ -333,7 +333,7 @@ DSH 作为 Electron 主进程启动时，如果 stdout/stderr 没被收进文件
 
 语义化版本：破坏性改动 → 主版本；新工具/新设置项 → 次版本；修 bug → 修订号。**三处版本号必须一致**（C1 会自动抓）。改动记进 [CHANGELOG.md](./CHANGELOG.md)。
 
-## 11 · 品牌标（三个文件，都是 XWIDE 原创）
+## 11 · 品牌标（三个文件，都是 X-WIDE 原创）
 
 | 文件 | 是什么 | 用在哪 |
 |---|---|---|
@@ -343,7 +343,7 @@ DSH 作为 Electron 主进程启动时，如果 stdout/stderr 没被收进文件
 
 ---
 
-原创设计：XWIDE · MITNC-1.0 · v0.1.49
+原创设计：X-WIDE · MITNC-1.0 · v0.1.49
 
 ## 许可
 
